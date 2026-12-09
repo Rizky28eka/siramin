@@ -13,6 +13,7 @@ import { CommandDispatcher } from '../src/commands/dispatcher.js';
 import { pgWaterGuard } from '../src/commands/water.js';
 import { CommandTracker } from '../src/domain/command-tracker.js';
 import { pgOfflineDevices, pgZones } from '../src/telegram/status.js';
+import { dailyLitres } from '../src/reports/water-sql.js';
 import { PgPumpLog } from '../src/ingest/pump-log.js';
 import { routeMessage, type RouterDeps } from '../src/ingest/router.js';
 import { PgReadingStore } from '../src/ingest/store.js';
@@ -191,7 +192,7 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     // zone 1 cap is 10 L. Eight readings a minute apart at 2 L/min = 14 L today.
     await pool.query(
       `INSERT INTO reading (device_id, zone_id, ts, seq, flow_lpm)
-       SELECT 'node-1', 1, date_trunc('day', now()) + (g || ' minutes')::interval, g, 2 FROM generate_series(1, 8) g`,
+       SELECT 'node-1', 1, (date_trunc('day', now() AT TIME ZONE 'UTC') + (g || ' minutes')::interval) AT TIME ZONE 'UTC', g, 2 FROM generate_series(1, 8) g`,
     );
     const used = await pgWaterGuard(pool)(1);
     expect(used.capL).toBe(10);
@@ -416,5 +417,36 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     } finally {
       await pool.query("UPDATE zone SET enabled = true WHERE id = 2");
     }
+  });
+
+  it('litres per local day follow the installation offset; the cap and the report agree on the same day', async () => {
+    // zone 9 is used by this test only, so no earlier reading from another test leaks into the window.
+    // Offset UTC+7. Two local days, 2026-12-08 and 2026-12-09, 10 readings a minute each, flow 1 L/min,
+    // starting at local 10:00.
+    await pool.query("INSERT INTO zone (id, device_id, name) VALUES (9, 'node-1', 'Uji laporan') ON CONFLICT (id) DO NOTHING");
+    const off = 420;
+    const localStart = (day: string) => Date.parse(`${day}T10:00:00Z`) - off * 60_000;
+    for (const day of ['2026-12-08', '2026-12-09']) {
+      for (let g = 0; g < 10; g++) {
+        await pool.query(
+          "INSERT INTO reading (device_id, zone_id, ts, seq, flow_lpm) VALUES ('node-1', 9, to_timestamp($1), $2, 1)",
+          [(localStart(day) + g * 60_000) / 1000, 100000 + g + (day === '2026-12-09' ? 50 : 0)],
+        );
+      }
+    }
+    const days = await dailyLitres(pool, 9, '2026-12-08', '2026-12-09', off);
+    expect(days.map((d) => d.day)).toEqual(['2026-12-08', '2026-12-09']);
+    // day 1: nine 1-minute intervals at 1 L/min. (The first reading of the series has no previous one.)
+    expect(days[0]!.litres).toBeCloseTo(9, 1);
+    // day 2: nine 1-minute intervals (9 L) plus the 23-hour outage since day 1's last reading.
+    // The rule counts a gap longer than 5 minutes as 5 minutes, so +5 L. It overestimates a
+    // real outage; that is the safe side for a water cap, and it is documented in the plan.
+    expect(days[1]!.litres).toBeCloseTo(14, 1);
+
+    // the cap for "today" uses the same window and the same rule as the report for that day
+    const todayLocal = new Date(Date.now() + off * 60_000).toISOString().slice(0, 10);
+    const reportToday = await dailyLitres(pool, 9, todayLocal, todayLocal, off);
+    const used = await pgWaterGuard(pool, off)(9);
+    expect(used.usedL).toBeCloseTo(reportToday[0]?.litres ?? 0, 6);
   });
 });
