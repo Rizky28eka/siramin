@@ -16,6 +16,7 @@ const schema = z.object({
   QUIET_END_HOUR: z.coerce.number().int().min(0).max(23).optional(),
   UTC_OFFSET_MIN: z.coerce.number().int().min(-720).max(840).default(0), // local time zone for quiet hours and the summary
   SUMMARY_HOUR: z.coerce.number().int().min(0).max(23).optional(),
+  RAW_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(90), // raw readings kept this long once summarised; 0 = keep all
   TELEGRAM_ENABLED: z.enum(['true', 'false']).default('false'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_IDS: z.string().optional(), // may read /status, /zones and receive alerts

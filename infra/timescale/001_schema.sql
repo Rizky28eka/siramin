@@ -84,3 +84,17 @@ CREATE TABLE IF NOT EXISTS reading_gap (
   CHECK (from_seq <= to_seq)
 );
 CREATE INDEX IF NOT EXISTS reading_gap_key_idx ON reading_gap (device_id, zone_id, from_seq);
+
+-- One row per device, zone and local day. Kept after the raw readings are removed (see retention).
+CREATE TABLE IF NOT EXISTS reading_daily (
+  device_id     TEXT NOT NULL,
+  zone_id       INTEGER NOT NULL,
+  day           DATE NOT NULL,
+  samples       INTEGER NOT NULL,
+  moisture_avg  REAL,
+  moisture_min  REAL,
+  moisture_max  REAL,
+  temp_avg      REAL,
+  flow_litres   REAL,
+  PRIMARY KEY (device_id, zone_id, day)
+);

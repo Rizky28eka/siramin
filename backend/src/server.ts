@@ -5,6 +5,7 @@ import { actionForExpiredCommand } from './alerts/rules.js';
 import { AlertService, type Notifier } from './alerts/service.js';
 import { sweepOffline } from './alerts/sweep.js';
 import { GapTracker, PgGapStore } from './gaps/tracker.js';
+import { runMaintenance } from './maintenance/retention.js';
 import { AnomalyDetector, DEFAULT_ANOMALY_CONFIG } from './domain/anomaly.js';
 import { restorePumpStates } from './anomaly/restore.js';
 import { CommandDispatcher } from './commands/dispatcher.js';
@@ -90,6 +91,13 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
   };
   setInterval(() => void dispatcher.tick(), 2000).unref();
   setInterval(() => void alerts.tick().catch(warn), 10_000).unref();
+  // daily summaries, then raw-data retention (see maintenance/retention.ts)
+  const maintain = () =>
+    runMaintenance(pool, { now: Date.now(), offsetMin: cfg.UTC_OFFSET_MIN, rawRetentionDays: cfg.RAW_RETENTION_DAYS })
+      .then((r) => { if (r.pruned > 0) console.log(`maintenance: summarised ${r.rolledUp} day rows, removed ${r.pruned} raw readings`); })
+      .catch(warn);
+  void maintain();
+  setInterval(() => void maintain(), 60 * 60_000).unref();
   setInterval(() => void sweepOffline(pool, alerts, cfg.SAMPLE_INTERVAL_S * 1000, () => Date.now()).catch(warn), 30_000).unref();
 } else {
   console.warn('MQTT_URL or DATABASE_URL not set: ingest disabled');
