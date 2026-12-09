@@ -6,4 +6,7 @@ topic write siramin/+/cmd/#
 
 pattern write siramin/%u/zone/+/reading
 pattern write siramin/%u/status
+pattern write siramin/%u/zone/+/ack
+pattern write siramin/%u/zone/+/event
+# Pump command: siramin/<device>/cmd/zone/<zone>/pump  {"id":12,"action":"on","durationS":120}
 pattern read siramin/%u/cmd/#

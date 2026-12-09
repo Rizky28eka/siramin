@@ -5,6 +5,7 @@
 #include "reading_payload.h"
 #include "pump_controller.h"
 #include "pump_supervisor.h"
+#include "command_codec.h"
 
 using namespace siramin;
 
@@ -211,6 +212,56 @@ void test_supervisor_reissued_manual_cannot_exceed_max_run() {
   TEST_ASSERT_FALSE(s.running());
 }
 
+// ---- task 2.2: command parsing and ack/event payloads ----
+
+static ParseResult parse(const char* j, PumpCommand& c) { return parsePumpCommand(j, strlen(j), c); }
+
+void test_parse_valid_on_and_off() {
+  PumpCommand c{};
+  TEST_ASSERT_EQUAL((int)ParseResult::Ok, (int)parse("{\"id\":12,\"action\":\"on\",\"durationS\":120}", c));
+  TEST_ASSERT_EQUAL_UINT32(12, c.id);
+  TEST_ASSERT_EQUAL((int)CommandAction::On, (int)c.action);
+  TEST_ASSERT_EQUAL_UINT32(120, c.durationS);
+  TEST_ASSERT_EQUAL((int)ParseResult::Ok, (int)parse("{\"id\":13,\"action\":\"off\"}", c));
+  TEST_ASSERT_EQUAL((int)CommandAction::Off, (int)c.action);
+}
+
+void test_parse_rejects_bad_commands() {
+  PumpCommand c{};
+  TEST_ASSERT_EQUAL((int)ParseResult::BadJson, (int)parse("{nope", c));
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"action\":\"on\",\"durationS\":60}", c));            // no id
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"id\":1,\"action\":\"on\"}", c));                     // on needs a duration
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"id\":1,\"action\":\"on\",\"durationS\":0}", c));
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"id\":1,\"action\":\"on\",\"durationS\":-5}", c));
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"id\":1,\"action\":\"on\",\"durationS\":1.5}", c));
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"id\":1,\"action\":\"on\",\"durationS\":999999}", c));  // above the hard ceiling
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"id\":1,\"action\":\"toggle\"}", c));
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("[1,2]", c));
+}
+
+void test_ack_and_event_payloads() {
+  char buf[128];
+  size_t n = buildAckJson(12, AckStatus::Rejected, "tank-empty", buf, sizeof buf);
+  TEST_ASSERT_EQUAL_STRING("{\"id\":12,\"status\":\"rejected\",\"reason\":\"tank-empty\"}", buf);
+  TEST_ASSERT_EQUAL((int)strlen(buf), (int)n);
+  TEST_ASSERT_GREATER_THAN(0, (int)buildAckJson(3, AckStatus::Accepted, "", buf, sizeof buf));
+  TEST_ASSERT_EQUAL_STRING("{\"id\":3,\"status\":\"accepted\"}", buf);
+
+  n = buildPumpEventJson(1700000000u, "fault", "no-flow", buf, sizeof buf);
+  TEST_ASSERT_EQUAL_STRING("{\"ts\":1700000000,\"kind\":\"fault\",\"reason\":\"no-flow\"}", buf);
+  n = buildPumpEventJson(0, "start", "rule", buf, sizeof buf);   // clock not synced: no ts
+  TEST_ASSERT_EQUAL_STRING("{\"kind\":\"start\",\"reason\":\"rule\"}", buf);
+}
+
+void test_payload_builders_refuse_unsafe_text_and_small_buffers() {
+  char buf[128], tiny[10];
+  TEST_ASSERT_EQUAL(0, (int)buildAckJson(1, AckStatus::Rejected, "bad\"quote", buf, sizeof buf));
+  TEST_ASSERT_EQUAL(0, (int)buildPumpEventJson(1, "start", "a\\b", buf, sizeof buf));
+  TEST_ASSERT_EQUAL(0, (int)buildAckJson(1, AckStatus::Accepted, "", tiny, sizeof tiny));
+  TEST_ASSERT_EQUAL_STRING("no-flow", faultName(PumpFault::NoFlow));
+  TEST_ASSERT_EQUAL_STRING("max-run", faultName(PumpFault::MaxRun));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -233,5 +284,9 @@ int main(int, char**) {
   RUN_TEST(test_supervisor_refuses_manual_before_armed);
   RUN_TEST(test_supervisor_fault_cancels_manual_so_it_does_not_resume);
   RUN_TEST(test_supervisor_reissued_manual_cannot_exceed_max_run);
+  RUN_TEST(test_parse_valid_on_and_off);
+  RUN_TEST(test_parse_rejects_bad_commands);
+  RUN_TEST(test_ack_and_event_payloads);
+  RUN_TEST(test_payload_builders_refuse_unsafe_text_and_small_buffers);
   return UNITY_END();
 }
