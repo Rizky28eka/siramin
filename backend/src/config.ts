@@ -22,10 +22,10 @@ const schema = z.object({
   DRYING_RISE_POINTS: z.coerce.number().min(0.1).default(2),
   CRITICAL_MOISTURE_PCT: z.coerce.number().min(0).max(100).default(15), // EXAMPLE: calibrate with the real sensor
   ALERT_REPEAT_MIN: z.coerce.number().int().min(1).default(30),
-  QUIET_START_HOUR: z.coerce.number().int().min(0).max(23).optional(),
-  QUIET_END_HOUR: z.coerce.number().int().min(0).max(23).optional(),
+  QUIET_START_HOUR: blankToUndefined(z.coerce.number().int().min(0).max(23).optional()),
+  QUIET_END_HOUR: blankToUndefined(z.coerce.number().int().min(0).max(23).optional()),
   UTC_OFFSET_MIN: z.coerce.number().int().min(-720).max(840).default(0), // local time zone for quiet hours and the summary
-  SUMMARY_HOUR: z.coerce.number().int().min(0).max(23).optional(),
+  SUMMARY_HOUR: blankToUndefined(z.coerce.number().int().min(0).max(23).optional()),
   RAW_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(90), // raw readings kept this long once summarised; 0 = keep all
   TELEGRAM_ENABLED: z.enum(['true', 'false']).default('false'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
@@ -34,6 +34,11 @@ const schema = z.object({
   TELEGRAM_API_BASE: z.url().default('https://api.telegram.org'),
   SAMPLE_INTERVAL_S: z.coerce.number().int().min(1).default(60), // node sampling interval, for offline detection
 });
+
+// A blank line in an .env file ("SUMMARY_HOUR=") must mean "not set", not zero.
+function blankToUndefined<T extends z.ZodType>(schema: T) {
+  return z.preprocess((v) => (v === '' ? undefined : v), schema);
+}
 
 // Comma-separated Telegram chat ids; group ids are negative.
 export function parseChatIds(raw: string | undefined): string[] {

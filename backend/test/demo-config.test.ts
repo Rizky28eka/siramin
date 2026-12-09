@@ -22,3 +22,12 @@ describe('demo values: every example number is labelled and can be changed', () 
     expect(() => loadConfig({ GAP_CAP_S: '-5' })).toThrow();
   });
 });
+
+describe('the example .env is safe to copy as it is', () => {
+  it('blank optional numbers mean "not set", not zero', () => {
+    const c = loadConfig({ QUIET_START_HOUR: '', QUIET_END_HOUR: '', SUMMARY_HOUR: '', ALERT_REPEAT_MIN: '30' });
+    expect(c.QUIET_START_HOUR).toBeUndefined();
+    expect(c.SUMMARY_HOUR).toBeUndefined();
+    expect(c.ALERT_REPEAT_MIN).toBe(30);
+  });
+});
