@@ -548,4 +548,28 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
       expect(acts.filter((a) => a.type === 'leak-suspected')).toEqual([]);
     });
   });
+
+  it('the report adds a clearly labelled drying estimate from the last 48 hours, and never sets anything', async () => {
+    // zone 13 (on_below = 30 by default). Local 2026-12-09 00:00 to 11:30, every 30 minutes:
+    // moisture falls 0.5 per sample (1 point per hour) from 40 to 34.
+    await pool.query("INSERT INTO zone (id, device_id, name) VALUES (13, 'node-1', 'Uji kering') ON CONFLICT (id) DO NOTHING");
+    const off = 420;
+    const start = Date.parse('2026-12-09T00:00:00Z') - off * 60_000;
+    for (let i = 0; i < 24; i++) {
+      await pool.query(
+        "INSERT INTO reading (device_id, zone_id, ts, seq, moisture_pct, flow_lpm) VALUES ('node-1', 13, to_timestamp($1), $2, $3, 0)",
+        [(start + i * 30 * 60_000) / 1000, 300000 + i, 40 - i * 0.5],
+      );
+    }
+    const r = await buildWaterReport(pool, { zoneId: 13, from: '2026-12-09', to: '2026-12-09', offsetMin: off });
+    expect(r.drying.status).toBe('estimate');
+    if (r.drying.status !== 'estimate') return;
+    expect(r.drying.ratePerHour).toBeCloseTo(-1, 1);
+    expect(r.summaryText).toContain('Saran, tidak diterapkan otomatis');
+    // the report itself is unchanged by the estimate: CSV stays the daily table
+    expect(r.csv.split('\r\n')[0]).toBe('zone_id,zone_name,day,litres,has_data');
+    // and nothing was written to the zone: the estimate is advice
+    const z = await pool.query('SELECT on_below, enabled FROM zone WHERE id = 13');
+    expect(z.rows[0]).toEqual({ on_below: 30, enabled: true });
+  });
 });
