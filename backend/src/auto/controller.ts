@@ -136,8 +136,10 @@ export class AutoIrrigation {
     moisturePct: number | undefined; readingAgeMs: number | undefined; sensorStuck: boolean;
     fault: boolean; pumpRunning: boolean; lastStopMs: number | undefined;
   }> {
-    const r = await this.d.pool.query<{ moisture_pct: number | null; age_ms: string | null }>(
-      `SELECT moisture_pct, (extract(epoch FROM now()) - extract(epoch FROM ts)) * 1000 AS age_ms
+    // Age is computed against the injected clock, not the database clock, so simulations and tests
+    // with a fast clock see the same freshness the server would see in production.
+    const r = await this.d.pool.query<{ moisture_pct: number | null; ts_ms: string | null }>(
+      `SELECT moisture_pct, extract(epoch FROM ts) * 1000 AS ts_ms
        FROM reading WHERE zone_id = $1 AND moisture_pct IS NOT NULL ORDER BY ts DESC LIMIT 1`, [zoneId]);
     const stuck = await this.d.pool.query(
       "SELECT 1 FROM alert WHERE zone_id = $1 AND type = 'stuck-sensor' AND status <> 'resolved' LIMIT 1", [zoneId]);
@@ -153,7 +155,7 @@ export class AutoIrrigation {
     const m = r.rows[0];
     return {
       moisturePct: m?.moisture_pct == null ? undefined : Number(m.moisture_pct),
-      readingAgeMs: m?.age_ms == null ? undefined : Math.max(0, Number(m.age_ms)),
+      readingAgeMs: m?.ts_ms == null ? undefined : Math.max(0, this.d.now() - Number(m.ts_ms)),
       sensorStuck: stuck.rows.length > 0,
       fault,
       pumpRunning: lastPump?.kind === 'start',

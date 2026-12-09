@@ -65,7 +65,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     audit: log,
     now: () => Date.now(),
     onAlert: (c) => void alerts.apply([actionForExpiredCommand(c)]),
-    waterGuard: pgWaterGuard(pool, cfg.UTC_OFFSET_MIN),
+    waterGuard: pgWaterGuard(pool, cfg.UTC_OFFSET_MIN, () => Date.now()),
     onError: (err) => console.warn('dispatcher error:', err instanceof Error ? err.message : err),
   });
   const telegram = createTelegram(cfg, {

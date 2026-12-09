@@ -12,6 +12,7 @@
 #include <vector>
 #include "reading_journal.h"
 #include "ota_policy.h"
+#include "moisture_tracker.h"
 
 using namespace siramin;
 
@@ -741,6 +742,45 @@ void test_ota_out_of_order_steps_are_refused() {
   TEST_ASSERT_EQUAL((int)OtaVerdict::RejectMalformed, (int)p.checkImage(1000, "aaaa"));
 }
 
+// ---- moisture tracker: a failed sensor cancels the trusted value at once ----
+
+void test_moisture_tracker_is_fresh_only_while_the_last_sample_was_valid() {
+  MoistureTracker m;
+  TEST_ASSERT_FALSE(m.everSeen());
+  TEST_ASSERT_FALSE(m.fresh(0, 180000));
+  m.sample(40.0f, true, 60000);
+  TEST_ASSERT_TRUE(m.everSeen());
+  TEST_ASSERT_TRUE(m.fresh(60000 + 179999, 180000));
+  TEST_ASSERT_FALSE(m.fresh(60000 + 180000, 180000));           // stale after the limit
+}
+
+void test_moisture_tracker_drops_the_value_when_the_sensor_fails() {
+  MoistureTracker m;
+  m.sample(40.0f, true, 60000);
+  m.sample(0.0f, false, 120000);                                 // sensor lost at this sample
+  TEST_ASSERT_TRUE(m.everSeen());                                // still counts as having been seen
+  TEST_ASSERT_FALSE(m.fresh(120001, 180000));                    // not trusted right away, not after 3 min either
+  m.sample(41.0f, true, 180000);                                 // sensor back
+  TEST_ASSERT_TRUE(m.fresh(180001, 180000));
+}
+
+void test_moisture_tracker_an_invalid_sample_never_arms_the_node() {
+  MoistureTracker m;
+  m.sample(0.0f, false, 60000);                                  // only a failed sensor so far
+  TEST_ASSERT_FALSE(m.everSeen());
+  m.sample(NAN, true, 120000);
+  TEST_ASSERT_FALSE(m.everSeen());
+  m.sample(40.0f, true, 180000);
+  TEST_ASSERT_TRUE(m.everSeen());
+}
+
+void test_moisture_tracker_treats_nan_as_invalid() {
+  MoistureTracker m;
+  m.sample(NAN, true, 60000);                                    // "valid" flag with a NaN value is still invalid
+  TEST_ASSERT_FALSE(m.fresh(60001, 180000));
+  TEST_ASSERT_FALSE(m.everSeen());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -787,6 +827,10 @@ int main(int, char**) {
   RUN_TEST(test_ota_rolls_back_when_health_is_not_confirmed_in_time);
   RUN_TEST(test_ota_probation_is_wrap_safe_across_millis_overflow);
   RUN_TEST(test_ota_out_of_order_steps_are_refused);
+  RUN_TEST(test_moisture_tracker_is_fresh_only_while_the_last_sample_was_valid);
+  RUN_TEST(test_moisture_tracker_drops_the_value_when_the_sensor_fails);
+  RUN_TEST(test_moisture_tracker_treats_nan_as_invalid);
+  RUN_TEST(test_moisture_tracker_an_invalid_sample_never_arms_the_node);
   RUN_TEST(test_ring_is_first_in_first_out);
   RUN_TEST(test_ring_drops_the_oldest_when_full_and_counts_the_loss);
   RUN_TEST(test_ring_with_no_storage_never_crashes);

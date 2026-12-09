@@ -18,6 +18,7 @@
 #include "littlefs_records.h"
 #include "reading_journal.h"
 #include "reading_ring.h"
+#include "moisture_tracker.h"
 #include "pump_supervisor.h"
 #include "reading_payload.h"
 
@@ -40,9 +41,7 @@ static uint32_t pulsesAtLastReading = 0;
 static uint32_t pulsesAtLastControl = 0;
 static uint32_t lastControlMs = 0;
 static float controlFlowLpm = 0;
-static float lastMoisture = NAN;
-static uint32_t lastMoistureMs = 0;
-static bool moistureEverSeen = false;
+static MoistureTracker moistureTrust;  // trusted soil reading: cancelled at once when the sensor fails
 static PumpSupervisor pump(PumpConfig{}, PUMP_MAX_MANUAL_MS);
 static bool pumpWasRunning = false;
 static PumpFault lastFault = PumpFault::None;
@@ -139,7 +138,7 @@ static void onMessage(char* t, uint8_t* payload, unsigned int len) {
   }
   if (pump.fault() != PumpFault::None) {
     answer(AckStatus::Rejected, faultName(pump.fault()));
-  } else if (!moistureEverSeen) {
+  } else if (!moistureTrust.everSeen()) {
     answer(AckStatus::Rejected, "not-armed");
   } else if (pump.manualStart(c.durationS * 1000UL, now)) {
     answer(AckStatus::Accepted, "");
@@ -151,11 +150,11 @@ static void onMessage(char* t, uint8_t* payload, unsigned int len) {
 
 // Fresh enough to trust: three sampling intervals.
 static bool moistureFresh(uint32_t now) {
-  return moistureEverSeen && !isnan(lastMoisture) && (now - lastMoistureMs) < 3 * SAMPLE_INTERVAL_MS;
+  return moistureTrust.fresh(now, 3 * SAMPLE_INTERVAL_MS);
 }
 
 static SupervisorInput currentInput(uint32_t now) {
-  return SupervisorInput{isnan(lastMoisture) ? 0.0f : lastMoisture, moistureFresh(now), controlFlowLpm,
+  return SupervisorInput{moistureTrust.value(), moistureFresh(now), controlFlowLpm,
                          digitalRead(PIN_TANK_EMPTY) == LOW};
 }
 
@@ -249,13 +248,10 @@ static void sampleAndPublish(uint32_t now) {
   float raw = sampleMedian([] { return (float)analogRead(PIN_SOIL_ADC); });
 
   float moisture = isnan(raw) ? NAN : moisturePercent(raw, SOIL_RAW_DRY, SOIL_RAW_WET);
-  // Only valid values enter the filters; an invalid channel blocks the publish.
-  if (!isnan(moisture)) {
-    moisture = moistureEma.update(moisture);
-    lastMoisture = moisture;
-    lastMoistureMs = now;
-    moistureEverSeen = true;
-  }
+  // Only valid values enter the filters. An invalid sample cancels the trusted value at once.
+  bool valid = !isnan(moisture);
+  if (valid) moisture = moistureEma.update(moisture);
+  moistureTrust.sample(moisture, valid, now);
   if (!isnan(t)) t = tempEma.update(t);
   if (!isnan(h)) h = humidityEma.update(h);
 
