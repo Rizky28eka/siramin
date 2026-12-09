@@ -11,6 +11,13 @@ void PumpController::stop(uint32_t nowMs) {
 }
 
 bool PumpController::update(const PumpInput& in, uint32_t nowMs) {
+  // Boot / brown-out gate: the pump stays off, even for a manual command, until one
+  // valid sensor reading has been seen.
+  if (in.moistureValid) armed_ = true;
+  if (!armed_) {
+    stop(nowMs);
+    return false;
+  }
   if (fault_ != PumpFault::None) {
     stop(nowMs);
     return false;

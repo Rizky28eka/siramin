@@ -4,6 +4,7 @@
 #include "filters.h"
 #include "reading_payload.h"
 #include "pump_controller.h"
+#include "pump_supervisor.h"
 
 using namespace siramin;
 
@@ -124,6 +125,92 @@ void test_payload_refuses_small_buffer_and_bad_values() {
   TEST_ASSERT_EQUAL(0, (int)buildReadingJson(bad, buf, sizeof buf));
 }
 
+// ---- task 2.1: boot gate and time-limited manual commands ----
+
+void test_boot_gate_blocks_everything_until_first_valid_reading() {
+  PumpController p{PumpConfig{}};
+  PumpInput noSensor{0, false, 0.0f, false, true};  // manual requested, sensor not valid yet
+  TEST_ASSERT_FALSE(p.update(noSensor, 0));
+  TEST_ASSERT_FALSE(p.update(noSensor, 60000));
+  PumpInput wet{60, true, 0.0f, false, false};      // first valid reading, wet soil: still off
+  TEST_ASSERT_FALSE(p.update(wet, 61000));
+  PumpInput manual{60, true, 0.0f, false, true};    // armed now, manual may start
+  TEST_ASSERT_TRUE(p.update(manual, 62000));
+}
+
+void test_manual_command_requires_duration_and_is_capped() {
+  ManualCommand m(300000);
+  TEST_ASSERT_FALSE(m.start(0, 1000));              // no duration: rejected
+  TEST_ASSERT_FALSE(m.active(1000));
+  TEST_ASSERT_TRUE(m.start(900000, 1000));          // asks for 15 min, cap is 5 min
+  TEST_ASSERT_EQUAL_UINT32(300000, m.grantedMs());
+  TEST_ASSERT_TRUE(m.active(1000 + 299999));
+  TEST_ASSERT_FALSE(m.active(1000 + 300000));       // expires on its own
+}
+
+void test_manual_command_expiry_survives_millis_wraparound() {
+  ManualCommand m(300000);
+  uint32_t start = 0xFFFFFFFFu - 1000;              // millis() about to wrap
+  TEST_ASSERT_TRUE(m.start(60000, start));
+  TEST_ASSERT_TRUE(m.active(start + 30000));        // wrapped to a small number
+  TEST_ASSERT_FALSE(m.active(start + 60000));
+}
+
+void test_manual_cancel_stops_command() {
+  ManualCommand m(300000);
+  m.start(60000, 0);
+  m.cancel();
+  TEST_ASSERT_FALSE(m.active(1000));
+}
+
+static SupervisorInput sup(float moisture, bool valid, float flow, bool tank) {
+  return SupervisorInput{moisture, valid, flow, tank};
+}
+
+void test_supervisor_manual_run_expires_on_node_without_server() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);             // arm with a valid, wet reading
+  TEST_ASSERT_TRUE(s.manualStart(120000, 1000));
+  TEST_ASSERT_TRUE(s.update(sup(60, true, 1.0f, false), 2000));
+  // the server never sends a stop; the node stops by itself at expiry
+  TEST_ASSERT_TRUE(s.update(sup(60, true, 1.0f, false), 100000));
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 1.0f, false), 1000 + 120000));
+}
+
+void test_supervisor_refuses_manual_before_armed() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  TEST_ASSERT_TRUE(s.manualStart(60000, 0));        // accepted as a request...
+  TEST_ASSERT_FALSE(s.update(sup(0, false, 0, false), 100));  // ...but nothing runs
+  TEST_ASSERT_FALSE(s.update(sup(0, false, 0, false), 5000));
+  // the sensor comes alive while the old request would still be inside its duration:
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 0, false), 6000));  // request was dropped, not queued
+}
+
+void test_supervisor_fault_cancels_manual_so_it_does_not_resume() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);
+  s.manualStart(300000, 1000);
+  TEST_ASSERT_TRUE(s.update(sup(60, true, 1.0f, false), 2000));
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 1.0f, true), 3000));   // tank empties
+  TEST_ASSERT_EQUAL((int)PumpFault::EmptyTank, (int)s.fault());
+  s.clearFault();                                                  // operator refills and clears
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 1.0f, false), 4000));   // old command must not restart
+}
+
+void test_supervisor_reissued_manual_cannot_exceed_max_run() {
+  PumpConfig cfg;                                    // maxRunMs = 600000
+  PumpSupervisor s{cfg, 300000};
+  s.update(sup(60, true, 1.0f, false), 0);
+  bool stoppedByFault = false;
+  for (uint32_t t = 1000; t <= 700000; t += 30000) {
+    s.manualStart(300000, t);                        // an endless stream of fresh commands
+    s.update(sup(60, true, 1.0f, false), t);
+    if (s.fault() == PumpFault::MaxRun) { stoppedByFault = true; break; }
+  }
+  TEST_ASSERT_TRUE(stoppedByFault);
+  TEST_ASSERT_FALSE(s.running());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -138,5 +225,13 @@ int main(int, char**) {
   RUN_TEST(test_flow_from_pulses);
   RUN_TEST(test_payload_matches_backend_schema);
   RUN_TEST(test_payload_refuses_small_buffer_and_bad_values);
+  RUN_TEST(test_boot_gate_blocks_everything_until_first_valid_reading);
+  RUN_TEST(test_manual_command_requires_duration_and_is_capped);
+  RUN_TEST(test_manual_command_expiry_survives_millis_wraparound);
+  RUN_TEST(test_manual_cancel_stops_command);
+  RUN_TEST(test_supervisor_manual_run_expires_on_node_without_server);
+  RUN_TEST(test_supervisor_refuses_manual_before_armed);
+  RUN_TEST(test_supervisor_fault_cancels_manual_so_it_does_not_resume);
+  RUN_TEST(test_supervisor_reissued_manual_cannot_exceed_max_run);
   return UNITY_END();
 }

@@ -30,6 +30,8 @@ class PumpController {
   explicit PumpController(PumpConfig cfg) : cfg_(cfg) {}
   bool update(const PumpInput& in, uint32_t nowMs);
   bool running() const { return on_; }
+  // False after boot until the first valid sensor reading; nothing runs while false.
+  bool armed() const { return armed_; }
   PumpFault fault() const { return fault_; }
   void clearFault() { fault_ = PumpFault::None; }
 
@@ -37,6 +39,7 @@ class PumpController {
   void stop(uint32_t nowMs);
   PumpConfig cfg_;
   bool on_ = false;
+  bool armed_ = false;
   bool everStopped_ = false;
   uint32_t changedAt_ = 0;
   PumpFault fault_ = PumpFault::None;
