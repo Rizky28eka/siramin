@@ -1,0 +1,65 @@
+#include "pump_controller.h"
+
+namespace siramin {
+
+void PumpController::stop(uint32_t nowMs) {
+  if (on_) {
+    on_ = false;
+    changedAt_ = nowMs;
+    everStopped_ = true;
+  }
+}
+
+bool PumpController::update(const PumpInput& in, uint32_t nowMs) {
+  if (fault_ != PumpFault::None) {
+    stop(nowMs);
+    return false;
+  }
+  // Safety first: these stop the pump regardless of minimum times.
+  if (in.tankEmpty) {
+    fault_ = PumpFault::EmptyTank;
+    stop(nowMs);
+    return false;
+  }
+  if (on_) {
+    uint32_t ran = nowMs - changedAt_;
+    if (ran >= cfg_.maxRunMs) {
+      fault_ = PumpFault::MaxRun;
+      stop(nowMs);
+      return false;
+    }
+    if (ran >= cfg_.flowGraceMs && in.flowLpm < cfg_.minFlowLpm) {
+      fault_ = PumpFault::NoFlow;
+      stop(nowMs);
+      return false;
+    }
+  }
+  if (!in.moistureValid && !in.manualOn) {
+    // Without a trustworthy reading, never start; a running pump stops.
+    if (on_) fault_ = PumpFault::SensorInvalid;
+    stop(nowMs);
+    return false;
+  }
+
+  bool wantOn = on_;
+  if (in.manualOn) {
+    wantOn = true;
+  } else if (!on_ && in.moisturePct <= cfg_.onBelow) {
+    wantOn = true;
+  } else if (on_ && in.moisturePct >= cfg_.offAbove) {
+    wantOn = false;
+  }
+
+  uint32_t since = nowMs - changedAt_;
+  if (wantOn && !on_) {
+    if (everStopped_ && since < cfg_.minOffMs) return false;  // rest first
+    on_ = true;
+    changedAt_ = nowMs;
+  } else if (!wantOn && on_) {
+    if (since < cfg_.minOnMs) return true;  // finish minimum run
+    stop(nowMs);
+  }
+  return on_;
+}
+
+}  // namespace siramin
