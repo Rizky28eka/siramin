@@ -66,6 +66,23 @@ size_t buildPumpEventJson(uint32_t ts, const char* kind, const char* reason, cha
   return finish(n, out, cap);
 }
 
+CommandOrder CommandSequencer::classify(uint32_t id) {
+  if (!have_ || id > last_) {
+    have_ = true;
+    last_ = id;
+    status_ = AckStatus::Accepted;
+    reason_[0] = '\0';
+    return CommandOrder::New;
+  }
+  return id == last_ ? CommandOrder::Duplicate : CommandOrder::Stale;
+}
+
+void CommandSequencer::remember(AckStatus st, const char* reason) {
+  status_ = st;
+  strncpy(reason_, reason ? reason : "", sizeof reason_ - 1);
+  reason_[sizeof reason_ - 1] = '\0';
+}
+
 const char* faultName(PumpFault f) {
   switch (f) {
     case PumpFault::MaxRun: return "max-run";

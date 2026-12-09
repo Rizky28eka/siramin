@@ -42,8 +42,7 @@ static bool moistureEverSeen = false;
 static PumpSupervisor pump(PumpConfig{}, PUMP_MAX_MANUAL_MS);
 static bool pumpWasRunning = false;
 static PumpFault lastFault = PumpFault::None;
-static uint32_t lastCommandId = 0;
-static bool haveCommandId = false;
+static CommandSequencer sequencer;
 static uint32_t seq = 0;
 static uint32_t lastSampleMs = 0;
 static uint32_t lastWifiTryMs = 0;
@@ -92,26 +91,33 @@ static void onMessage(char* t, uint8_t* payload, unsigned int len) {
     return;  // no id to acknowledge
   }
   uint32_t now = millis();
-  if (haveCommandId && c.id == lastCommandId) {  // QoS 1 redelivery: answer again, do not restart
-    ack(c.id, AckStatus::Accepted, "duplicate");
+  CommandOrder order = sequencer.classify(c.id);
+  if (order == CommandOrder::Duplicate) {  // QoS 1 redelivery: repeat the original answer, do not act twice
+    ack(c.id, sequencer.lastStatus(), sequencer.lastReason());
     return;
   }
-  haveCommandId = true;
-  lastCommandId = c.id;
+  if (order == CommandOrder::Stale) {  // older than a command already seen
+    ack(c.id, AckStatus::Rejected, "stale");
+    return;
+  }
+  auto answer = [&](AckStatus st, const char* reason) {
+    sequencer.remember(st, reason);
+    ack(c.id, st, reason);
+  };
   if (c.action == CommandAction::Off) {
     pump.manualStop();
-    ack(c.id, AckStatus::Accepted, "");
+    answer(AckStatus::Accepted, "");
     return;
   }
   if (pump.fault() != PumpFault::None) {
-    ack(c.id, AckStatus::Rejected, faultName(pump.fault()));
+    answer(AckStatus::Rejected, faultName(pump.fault()));
   } else if (!moistureEverSeen) {
-    ack(c.id, AckStatus::Rejected, "not-armed");
+    answer(AckStatus::Rejected, "not-armed");
   } else if (pump.manualStart(c.durationS * 1000UL, now)) {
-    ack(c.id, AckStatus::Accepted, "");
+    answer(AckStatus::Accepted, "");
     publishEvent("manual", "command");
   } else {
-    ack(c.id, AckStatus::Rejected, "invalid");
+    answer(AckStatus::Rejected, "invalid");
   }
 }
 

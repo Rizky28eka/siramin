@@ -262,6 +262,25 @@ void test_payload_builders_refuse_unsafe_text_and_small_buffers() {
   TEST_ASSERT_EQUAL_STRING("max-run", faultName(PumpFault::MaxRun));
 }
 
+void test_sequencer_classifies_new_duplicate_and_stale_ids() {
+  CommandSequencer q;
+  TEST_ASSERT_EQUAL((int)CommandOrder::New, (int)q.classify(1000));
+  TEST_ASSERT_EQUAL((int)CommandOrder::Duplicate, (int)q.classify(1000));  // QoS 1 redelivery
+  TEST_ASSERT_EQUAL((int)CommandOrder::Stale, (int)q.classify(999));       // an old "on" arriving after a newer command
+  TEST_ASSERT_EQUAL((int)CommandOrder::New, (int)q.classify(1001));
+  TEST_ASSERT_EQUAL((int)CommandOrder::Stale, (int)q.classify(1000));
+}
+
+void test_sequencer_remembers_the_answer_to_repeat_it() {
+  CommandSequencer q;
+  q.classify(7);
+  q.remember(AckStatus::Rejected, "tank-empty");
+  TEST_ASSERT_EQUAL((int)AckStatus::Rejected, (int)q.lastStatus());
+  TEST_ASSERT_EQUAL_STRING("tank-empty", q.lastReason());
+  q.remember(AckStatus::Accepted, "a-reason-that-is-far-too-long-to-store");
+  TEST_ASSERT_EQUAL_STRING("a-reason-that-i", q.lastReason());              // truncated, never overflows
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -288,5 +307,7 @@ int main(int, char**) {
   RUN_TEST(test_parse_rejects_bad_commands);
   RUN_TEST(test_ack_and_event_payloads);
   RUN_TEST(test_payload_builders_refuse_unsafe_text_and_small_buffers);
+  RUN_TEST(test_sequencer_classifies_new_duplicate_and_stale_ids);
+  RUN_TEST(test_sequencer_remembers_the_answer_to_repeat_it);
   return UNITY_END();
 }

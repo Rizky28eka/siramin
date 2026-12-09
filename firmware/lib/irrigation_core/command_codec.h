@@ -31,4 +31,23 @@ size_t buildPumpEventJson(uint32_t ts, const char* kind, const char* reason, cha
 
 const char* faultName(PumpFault f);
 
+// Command ids from the server only increase. A repeat of the last id is a redelivery
+// (answer again with the same verdict, do not act twice); a lower id is stale (for example
+// an "on" held by the broker that arrives after a newer "off") and must not be acted on.
+enum class CommandOrder : uint8_t { New, Duplicate, Stale };
+
+class CommandSequencer {
+ public:
+  CommandOrder classify(uint32_t id);
+  void remember(AckStatus st, const char* reason);
+  AckStatus lastStatus() const { return status_; }
+  const char* lastReason() const { return reason_; }
+
+ private:
+  bool have_ = false;
+  uint32_t last_ = 0;
+  AckStatus status_ = AckStatus::Accepted;
+  char reason_[16] = "";
+};
+
 }  // namespace siramin
