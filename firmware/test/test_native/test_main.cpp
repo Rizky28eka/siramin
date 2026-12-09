@@ -1,5 +1,8 @@
 #include <unity.h>
+#include <math.h>
+#include <string.h>
 #include "filters.h"
+#include "reading_payload.h"
 #include "pump_controller.h"
 
 using namespace siramin;
@@ -85,6 +88,42 @@ void test_invalid_sensor_never_starts() {
   TEST_ASSERT_FALSE(p.update(in, 0));
 }
 
+void test_flow_from_pulses() {
+  // 450 pulses per litre, 450 pulses in 60 s = 1 L/min.
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, flowLpm(450, 60000, 450.0f));
+  TEST_ASSERT_EQUAL_FLOAT(0, flowLpm(0, 60000, 450.0f));
+  TEST_ASSERT_EQUAL_FLOAT(0, flowLpm(10, 0, 450.0f));      // no elapsed time
+  TEST_ASSERT_EQUAL_FLOAT(0, flowLpm(10, 1000, 0.0f));     // bad calibration
+}
+
+void test_payload_matches_backend_schema() {
+  char buf[160];
+  ReadingSample s{7, 1700000000u, 41.5f, 24.25f, 63.0f, 0.0f, false};
+  size_t n = buildReadingJson(s, buf, sizeof buf);
+  TEST_ASSERT_GREATER_THAN(0, (int)n);
+  TEST_ASSERT_EQUAL_STRING(
+      "{\"seq\":7,\"ts\":1700000000,\"moisturePct\":41.50,\"tempC\":24.25,"
+      "\"humidityPct\":63.00,\"flowLpm\":0.00,\"tankEmpty\":false}",
+      buf);
+  TEST_ASSERT_EQUAL((int)strlen(buf), (int)n);
+}
+
+void test_payload_refuses_small_buffer_and_bad_values() {
+  char tiny[20];
+  ReadingSample ok{1, 1700000000u, 40, 20, 50, 0, true};
+  TEST_ASSERT_EQUAL(0, (int)buildReadingJson(ok, tiny, sizeof tiny));
+  char buf[160];
+  ReadingSample bad = ok;
+  bad.moisturePct = 140;  // outside the backend range
+  TEST_ASSERT_EQUAL(0, (int)buildReadingJson(bad, buf, sizeof buf));
+  bad = ok;
+  bad.tempC = NAN;
+  TEST_ASSERT_EQUAL(0, (int)buildReadingJson(bad, buf, sizeof buf));
+  bad = ok;
+  bad.ts = 0;  // clock not synchronised yet
+  TEST_ASSERT_EQUAL(0, (int)buildReadingJson(bad, buf, sizeof buf));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -96,5 +135,8 @@ int main(int, char**) {
   RUN_TEST(test_no_flow_after_grace_stops_pump);
   RUN_TEST(test_empty_tank_stops_immediately_even_in_min_on);
   RUN_TEST(test_invalid_sensor_never_starts);
+  RUN_TEST(test_flow_from_pulses);
+  RUN_TEST(test_payload_matches_backend_schema);
+  RUN_TEST(test_payload_refuses_small_buffer_and_bad_values);
   return UNITY_END();
 }

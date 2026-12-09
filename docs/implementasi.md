@@ -10,7 +10,7 @@ Acuan: `README.id.md`. Centang hanya setelah kriteria "Selesai bila" terbukti de
 
 ## Fase 1: satu node mengirim data ke server dan dasbor
 
-- [ ] Firmware: sampling SHT31, kelembapan tanah, debit; filter median + EMA; kirim JSON lewat MQTT. Selesai bila: pembacaan masuk ke tabel `reading` dari perangkat nyata.
+- [ ] Firmware: sampling SHT31, kelembapan tanah, debit; filter median + EMA; kirim JSON lewat MQTT. Selesai bila: pembacaan masuk ke tabel `reading` dari perangkat nyata. Kemajuan (belum dicentang): kode ditulis, `pio run -e esp32s3` SUCCESS dan `pio test -e native` 12 tes lulus; **belum di-flash dan belum diuji di perangkat**. Belum ada buffer offline (fase 3); pembacaan saat broker mati dibuang. Nilai kalibrasi di `config.h` hanya contoh.
 - [x] Backend: pelanggan MQTT, validasi dengan `readingSchema`, simpan ke Timescale. Selesai bila: tes integrasi dengan broker lokal. Bukti: `npm run lint && npm test && npm run build` di `backend/` (25 tes lulus, termasuk `ingest.integration.test.ts` dengan broker Aedes dan PostgreSQL sementara). Belum diuji: Mosquitto dan TimescaleDB sungguhan (tidak terpasang di mesin ini; pernyataan hypertable dibuang dalam tes).
 - [ ] Grafana: panel kelembapan, suhu, debit.
 
