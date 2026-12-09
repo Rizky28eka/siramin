@@ -175,7 +175,15 @@ Farm name and logo on the dashboard; the number of zones, moisture thresholds, s
 
 ## Status
 
-The project skeleton is installed. The backend (Fastify, TypeScript) builds, lints and passes 200 tests; the firmware logic library passes 47 host tests with `pio test -e native`. The ESP32-S3 firmware (sampling, median + EMA filtering, MQTT publish, pump supervisor with on-node safety limits and expiring manual commands) **compiles** with `pio run -e esp32s3` but has **not been flashed or tested on a device**, and Mosquitto, TimescaleDB and Grafana configuration files exist but have **not been installed or run**. The MQTT subscriber that validates and stores readings in PostgreSQL exists and is tested against an in-process broker (Aedes) and plain PostgreSQL; it has **not been tested with real Mosquitto and TimescaleDB**. A Grafana dashboard (moisture, temperature, humidity, flow, litres per day, pump events) is provisioned and its queries were verified on Grafana 13 with sample data in plain PostgreSQL; it has not been viewed with real device data. A Telegram adapter (alerts out, `/status`, `/zones` and operator-only `/pump` in) is tested against a local fake Telegram server only; no real bot has been connected, and alerts are raised automatically (pump faults, critical moisture, unacknowledged commands, silent devices), stored, and survive a restart, verified against a local broker and PostgreSQL only. There is no server-side pump API for operators yet.
+Software is built and tested end to end in the sandbox; no part has yet run on real hardware, a real broker, or real Telegram.
+
+- **Backend** (Fastify, TypeScript): builds, lints, and passes 277 tests against PostgreSQL and a local MQTT broker, including 12 end-to-end simulations of the real firmware logic talking to the real server (see [docs/simulasi.md](docs/simulasi.md)).
+- **Firmware logic** (`pio test -e native`): 64 host tests. The ESP32-S3 firmware compiles with `pio run -e esp32s3`; it has **not been flashed or tested on a device**.
+- **Server-side decisions:** automatic irrigation by zone mode, schedules, operator API with hashed tokens, roles, rotation and audit, Telegram with a mock adapter, anomaly alerts, daily summaries and retention, and a CSV report command.
+- **Node safety:** the server decides; the node runs only a command still in force and stops on expiry, on link loss, on an empty tank, on no flow, or on a lost sensor.
+- **Not yet proven:** pump, relay and flow behaviour; real sensor calibration; Mosquitto and TimescaleDB (the optional TimescaleDB file is untested); a real Telegram bot; one season of field data.
+
+Decisions taken for the sandbox, and the demo values that must be calibrated, are in [docs/keputusan.md](docs/keputusan.md).
 
 ## Getting started
 

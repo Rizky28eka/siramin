@@ -3,7 +3,7 @@
 // It links the SAME pure libraries the device uses (lib/irrigation_core) and mirrors the
 // orchestration in src/main.cpp (command handling, control step, sampling, buffer drain). Only the
 // hardware glue (Arduino, I2C, GPIO, Wi-Fi, PubSubClient, LittleFS) is replaced by the input
-// protocol below. Run by backend/test/sim (see docs/simulation.md).
+// protocol below. Run by backend/test/sim (see docs/simulasi.md).
 //
 // Protocol, one JSON object per line on stdin, one JSON object per line on stdout:
 //   in : {"t":<ms since boot>,"unix":<s or 0>,"reboot":<bool>,"link":<bool>,

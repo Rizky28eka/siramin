@@ -7,7 +7,7 @@ configuration, so the dashboard cannot be edited in the UI by accident.
 
 - `provisioning/datasources/siramin.yaml`: PostgreSQL data source (uid `siramin-db`). Host, user, database and password come from the environment variables `SIRAMIN_DB_HOST`, `SIRAMIN_DB_USER`, `SIRAMIN_DB_NAME`, `SIRAMIN_DB_PASSWORD` (set them in the Grafana service environment file, never in the repository). Use a database role with `SELECT` only.
 - `provisioning/dashboards/siramin.yaml`: loads dashboards from `/var/lib/grafana/dashboards/siramin`.
-- `dashboards/siramin-field.json`: "Siramin: field overview". A zone selector, four cards (soil moisture, air temperature, air humidity, water flow), charts for moisture, temperature and humidity, and flow, litres per day, and a pump-events table. Default range 24 h, refresh 1 min.
+- `dashboards/siramin-field.json`: "Siramin: field overview" (the daily litres panel reads the `reading_daily` summary, so its day boundaries match the report; threshold colours and reference lines are DEMO values). A zone selector, four cards (soil moisture, air temperature, air humidity, water flow), charts for moisture, temperature and humidity, and flow, litres per day, and a pump-events table. Default range 24 h, refresh 1 min.
 
 ## Install (manual)
 

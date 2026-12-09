@@ -17,10 +17,11 @@ sudo systemctl restart mosquitto
 TLS certificates (CA, server cert and key) are issued by the owner and placed
 in `/etc/mosquitto/certs/`.
 
-## PostgreSQL and TimescaleDB (not yet tested)
+## PostgreSQL (plain is the supported base)
 
-Install PostgreSQL and the TimescaleDB package for your distribution, create a
-database and a user, then apply `infra/timescale/001_schema.sql`.
+Create a database and a user, then apply `infra/timescale/001_schema.sql`. That file needs no
+extension. TimescaleDB is optional: `002_timescale_optional.sql` does something only where the
+extension is installed, and it is **not tested** (see `docs/keputusan.md`, section 8).
 
 ## Grafana (not yet tested)
 
@@ -31,3 +32,25 @@ See `infra/grafana/README.md` (provisioning and dashboard exist; checked locally
 Build with `npm ci && npm run build` in `backend/`, put the settings in an
 environment file readable only by the service user, and run `node dist/server.js`
 under systemd behind Nginx.
+
+## Operator commands on the server
+
+Run these in `backend/` after `npm run build`. Each prints only what it must.
+
+```bash
+# first owner token (once, by the installer); the token is printed once, store it at once
+npm run token -- create --name pemilik --role owner --days 30
+npm run token -- list
+npm run token -- rotate --id 3        # old token stops working at once
+npm run token -- revoke --id 3
+
+# weekly water report for one zone (CSV to a file, summary to stderr)
+npm run report -- --zone 1 --from 2026-12-01 --to 2026-12-07 --out kebun-a.csv
+
+# sign a firmware image (the key is read from the environment or a file outside the repository)
+SIRAMIN_OTA_KEY_FILE=/secure/ota.pem npm run ota-sign -- --image firmware.bin --version 4 --out-dir /secure/releases/4
+```
+
+Environment settings are in `backend/.env.example`. Values labelled DEMO there are examples until the
+installation is calibrated.
+

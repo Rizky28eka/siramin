@@ -175,7 +175,15 @@ Nama lahan dan logo di dasbor; jumlah zona, ambang kelembapan, jadwal, batas dur
 
 ## Status
 
-Kerangka proyek sudah terpasang. Backend (Fastify, TypeScript) berhasil dibangun, lolos lint, dan lulus 200 tes; pustaka logika firmware lulus 47 tes di host dengan `pio test -e native`. Firmware ESP32-S3 (sampling, filter median + EMA, kirim MQTT, pengawas pompa dengan batas keselamatan di node dan perintah manual yang kedaluwarsa) **berhasil dikompilasi** dengan `pio run -e esp32s3` tetapi **belum di-flash dan belum diuji di perangkat**, dan berkas konfigurasi Mosquitto, TimescaleDB, dan Grafana ada tetapi **belum dipasang dan belum dijalankan**. Pelanggan MQTT yang memvalidasi dan menyimpan pembacaan ke PostgreSQL sudah ada dan diuji dengan broker lokal (Aedes) dan PostgreSQL biasa; **belum diuji dengan Mosquitto dan TimescaleDB sungguhan**. Dasbor Grafana (kelembapan, suhu, kelembapan udara, debit, liter per hari, kejadian pompa) sudah disediakan dan kuerinya terbukti jalan di Grafana 13 dengan data contoh pada PostgreSQL biasa; belum dilihat dengan data perangkat nyata. Adaptor Telegram (peringatan keluar, `/status`, `/zones`, dan `/pump` khusus operator) baru diuji dengan server Telegram tiruan lokal; belum ada bot sungguhan yang tersambung, dan peringatan dibangkitkan otomatis (fault pompa, kelembapan kritis, perintah tak diakui, perangkat diam), disimpan, dan bertahan setelah restart, terbukti hanya dengan broker lokal dan PostgreSQL. Belum ada API pompa untuk operator.
+Perangkat lunak sudah dibangun dan diuji ujung ke ujung di sandbox; belum ada bagian yang berjalan di perangkat keras, broker sungguhan, atau bot Telegram sungguhan.
+
+- **Backend** (Fastify, TypeScript): lolos lint dan 277 tes dengan PostgreSQL dan broker MQTT lokal, termasuk 12 simulasi ujung ke ujung logika firmware sungguhan dengan server sungguhan (lihat [docs/simulasi.md](docs/simulasi.md)).
+- **Logika firmware** (`pio test -e native`): 64 tes di host. Firmware ESP32-S3 terkompilasi dengan `pio run -e esp32s3`; **belum di-flash dan belum diuji di perangkat**.
+- **Keputusan di sisi server:** penyiraman otomatis per mode zona, jadwal, API operator dengan token berhash, peran, rotasi, dan audit, Telegram dengan adaptor mock, peringatan anomali, ringkasan harian dan retensi, serta perintah laporan CSV.
+- **Keselamatan di node:** server yang memutuskan; node hanya menjalankan perintah yang masih berlaku dan berhenti saat kedaluwarsa, saat koneksi putus, saat tangki kosong, saat tidak ada aliran, atau saat sensor hilang.
+- **Belum terbukti:** perilaku pompa, relai, dan aliran; kalibrasi sensor nyata; Mosquitto dan TimescaleDB (berkas TimescaleDB opsional belum diuji); bot Telegram sungguhan; data satu musim lapangan.
+
+Keputusan yang diambil untuk sandbox, serta nilai demo yang harus dikalibrasi, ada di [docs/keputusan.md](docs/keputusan.md).
 
 ## Memulai
 
