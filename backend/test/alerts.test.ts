@@ -145,3 +145,25 @@ describe('findOfflineDevices', () => {
     expect(findOfflineDevices(devs, now)).toEqual(['b']);
   });
 });
+
+describe('persistence hooks', () => {
+  it('reports every change so it can be stored, and can be restored after a restart', () => {
+    const seen: string[] = [];
+    const e = new AlertEngine(cfg, (a) => seen.push(`${a.id}:${a.status}:${a.notifiedCount}`));
+    e.raise(tank, 'Tangki kosong', at(10));
+    const id = e.active()[0]!.id;
+    e.acknowledge(id, 'operator:ani', at(10, 5));
+    e.resolve(tank, at(11));
+    expect(seen).toEqual(['1:raised:0', '1:raised:1', '1:acknowledged:1', '1:resolved:1']);
+
+    // a fresh engine after a restart: the active alert is back, with its repeat clock, ids keep growing
+    const e2 = new AlertEngine(cfg);
+    e2.restore([{ ...e.active()[0], id: 7, key: tank, severity: 'critical', status: 'raised', message: 'Tangki kosong', raisedAt: at(9), notifiedCount: 1, lastNotifiedAt: at(10), held: false }], 8);
+    expect(e2.active()).toHaveLength(1);
+    expect(e2.raise(tank, 'Tangki kosong', at(10, 5))).toEqual([]);        // still the same alert
+    expect(e2.tick(at(10, 30))[0]).toMatchObject({ kind: 'repeat' });      // repeat interval honoured
+    e2.resolve(tank, at(12));
+    e2.raise(moisture, 'x', at(13));
+    expect(e2.active()[0]!.id).toBe(8);
+  });
+});

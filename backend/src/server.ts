@@ -1,9 +1,12 @@
 import pg from 'pg';
 import { buildApp } from './app.js';
+import { PgAlertStore } from './alerts/pg-store.js';
+import { actionForExpiredCommand } from './alerts/rules.js';
+import { AlertService, type Notifier } from './alerts/service.js';
+import { sweepOffline } from './alerts/sweep.js';
 import { CommandDispatcher } from './commands/dispatcher.js';
 import { pgWaterGuard } from './commands/water.js';
-import { loadConfig } from './config.js';
-import { AlertEngine } from './domain/alerts.js';
+import { alertConfigFrom, loadConfig } from './config.js';
 import { CommandTracker } from './domain/command-tracker.js';
 import { PgPumpLog } from './ingest/pump-log.js';
 import { routeMessage } from './ingest/router.js';
@@ -18,6 +21,17 @@ const app = buildApp();
 if (cfg.MQTT_URL && cfg.DATABASE_URL) {
   const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL });
   const log = new PgPumpLog(pool);
+  const warn = (err: unknown) => console.warn('error:', err instanceof Error ? err.message : err);
+  // Telegram is created further down (it needs the alert list); until then alerts are only stored.
+  let notifier: Notifier | null = null;
+  const alerts = new AlertService({
+    config: alertConfigFrom(cfg),
+    store: new PgAlertStore(pool),
+    notifier: { notify: async (text) => (notifier ? notifier.notify(text) : 0) },
+    now: () => Date.now(),
+    onError: warn,
+  });
+  await alerts.init(); // reload alerts that were still active before a restart
   const tracker = new CommandTracker({
     ackTimeoutMs: 10_000,
     maxAttempts: 3,
@@ -32,13 +46,10 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     publish: (topic, payload) => publish(topic, payload),
     audit: log,
     now: () => Date.now(),
-    onAlert: (c) => console.warn(`ALERT: pump command ${c.id} (${c.action}) to ${c.deviceId} zone ${c.zoneId} was never acknowledged`),
+    onAlert: (c) => void alerts.apply([actionForExpiredCommand(c)]),
     waterGuard: pgWaterGuard(pool),
     onError: (err) => console.warn('dispatcher error:', err instanceof Error ? err.message : err),
   });
-  // Raising alerts from pump events and sweeps is task 3.3; the engine is created here so the
-  // bot can already list what is active.
-  const alerts = new AlertEngine({ repeatIntervalMs: 30 * 60_000, utcOffsetMin: 0, summaryHour: null });
   const telegram = createTelegram(cfg, {
     zones: pgZones(pool),
     activeAlerts: () => alerts.active().map((a) => ({ text: `${a.key.type} ${a.key.deviceId}${a.key.zoneId === null ? '' : ` zona ${a.key.zoneId}`}: ${a.message}` })),
@@ -47,15 +58,16 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
       const r = await dispatcher.request(input, actor);
       return r.ok ? { ok: true, id: r.command.id } : { ok: false, error: r.error };
     },
-    onError: (err) => console.warn('telegram error:', err instanceof Error ? err.message : err),
+    onError: warn,
   });
+  notifier = telegram?.notifier ?? null;
   telegram?.bot.start();
   const client = startSubscriber({
     url: cfg.MQTT_URL,
     username: cfg.MQTT_USERNAME,
     password: cfg.MQTT_PASSWORD,
     onMessage: async (topic, payload) => {
-      const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now() });
+      const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, criticalMoisturePct: cfg.CRITICAL_MOISTURE_PCT });
       if (result !== 'stored' && result !== 'duplicate' && result !== 'event-stored' && result !== 'ack-applied') {
         console.warn(`ingest ${result}: ${topic}`);
       }
@@ -65,6 +77,8 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     await client.publishAsync(topic, payload, { qos: 1 });
   };
   setInterval(() => void dispatcher.tick(), 2000).unref();
+  setInterval(() => void alerts.tick().catch(warn), 10_000).unref();
+  setInterval(() => void sweepOffline(pool, alerts, cfg.SAMPLE_INTERVAL_S * 1000, () => Date.now()).catch(warn), 30_000).unref();
 } else {
   console.warn('MQTT_URL or DATABASE_URL not set: ingest disabled');
 }

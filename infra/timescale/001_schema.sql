@@ -51,3 +51,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
   action  TEXT NOT NULL,
   detail  JSONB
 );
+
+-- Alerts: written by the backend's alert engine; active ones are reloaded after a restart.
+CREATE TABLE IF NOT EXISTS alert (
+  id               BIGINT PRIMARY KEY,
+  type             TEXT NOT NULL,
+  device_id        TEXT NOT NULL,
+  zone_id          INTEGER,
+  severity         TEXT NOT NULL CHECK (severity IN ('critical','warning')),
+  status           TEXT NOT NULL CHECK (status IN ('raised','acknowledged','resolved')),
+  message          TEXT NOT NULL,
+  raised_at        TIMESTAMPTZ NOT NULL,
+  resolved_at      TIMESTAMPTZ,
+  acknowledged_by  TEXT,
+  acknowledged_at  TIMESTAMPTZ,
+  last_notified_at TIMESTAMPTZ,
+  notified_count   INTEGER NOT NULL DEFAULT 0,
+  held             BOOLEAN NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS alert_active_idx ON alert (status) WHERE status <> 'resolved';

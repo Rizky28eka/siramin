@@ -75,7 +75,21 @@ export class AlertEngine {
   private lastSummaryDay: number | undefined;
   private started = false;
 
-  constructor(private readonly cfg: AlertConfig) {}
+  // onChange is called after every change to an alert, so the caller can store it.
+  constructor(
+    private readonly cfg: AlertConfig,
+    private readonly onChange?: (a: Alert) => void,
+  ) {}
+
+  // After a restart: put back the alerts that were still active and keep ids growing.
+  restore(active: readonly Alert[], nextId: number): void {
+    for (const a of active) {
+      if (a.status === 'resolved') continue;
+      this.alerts.set(a.id, { ...a });
+      this.activeByKey.set(keyOf(a.key), a.id);
+    }
+    this.nextId = Math.max(nextId, this.nextId, ...active.map((a) => a.id + 1));
+  }
 
   private local(now: number) {
     const t = now + this.cfg.utcOffsetMin * 60_000;
@@ -118,8 +132,10 @@ export class AlertEngine {
     this.activeByKey.set(keyOf(key), a.id);
     if (!this.mayNotify(a, now)) {
       a.held = true;
+      this.onChange?.(a);
       return [];
     }
+    this.onChange?.(a);
     return [this.notify(a, 'raised', now, `[${this.label(a)}] ${where(key)}: ${message}`)];
   }
 
@@ -129,6 +145,7 @@ export class AlertEngine {
     a.status = 'acknowledged';
     a.acknowledgedBy = by;
     a.acknowledgedAt = now;
+    this.onChange?.(a);
     return a;
   }
 
@@ -141,6 +158,7 @@ export class AlertEngine {
     a.resolvedAt = now;
     const wasHeld = a.held;
     a.held = false;
+    this.onChange?.(a);
     // Nobody was told about it (held, or never delivered): nothing to take back.
     if (wasHeld || a.notifiedCount === 0) return [];
     if (!this.mayNotify(a, now)) return [];
@@ -156,7 +174,7 @@ export class AlertEngine {
     for (const a of this.active()) {
       if (a.status !== 'raised' || !this.mayNotify(a, now)) continue;
       if (a.held) {
-        a.held = false;
+        a.held = false; // notify() below reports the change
         out.push(this.notify(a, 'raised', now, `[${this.label(a)}] ${where(a.key)}: ${a.message} (ditahan selama jam tenang)`));
       } else if (a.lastNotifiedAt !== undefined && now - a.lastNotifiedAt >= this.cfg.repeatIntervalMs) {
         out.push(this.notify(a, 'repeat', now, `[${this.label(a)}, ulang ke-${a.notifiedCount}] ${where(a.key)}: ${a.message}`));
@@ -170,6 +188,7 @@ export class AlertEngine {
   private notify(a: Alert, kind: Notification['kind'], now: number, text: string): Notification {
     a.lastNotifiedAt = now;
     a.notifiedCount += 1;
+    this.onChange?.(a);
     return { kind, alert: a, text };
   }
 

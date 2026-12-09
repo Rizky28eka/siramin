@@ -1,5 +1,8 @@
+import type { AlertAction } from '../alerts/rules.js';
+import { actionsFromAck, actionsFromPumpEvent, actionsFromReading } from '../alerts/rules.js';
 import type { CommandDispatcher } from '../commands/dispatcher.js';
 import { ackSchema, eventSchema } from '../domain/command.js';
+import { parseReading } from '../domain/reading.js';
 import { handleReadingMessage, type IngestResult } from './handler.js';
 import type { ReadingStore } from './store.js';
 import { parseNodeTopic } from './topic.js';
@@ -14,6 +17,20 @@ export interface RouterDeps {
   pumpLog: PumpLog;
   dispatcher: CommandDispatcher;
   now: () => number; // ms
+  // Optional: turn what arrives into alerts. A failure here never fails the ingest.
+  alerts?: { apply(actions: AlertAction[]): Promise<void> };
+  criticalMoisturePct?: number;
+}
+
+const FRESH_MS = 10 * 60_000; // a replayed old reading must not raise or clear alerts
+
+async function applyAlerts(d: RouterDeps, actions: AlertAction[]): Promise<void> {
+  if (!d.alerts || actions.length === 0) return;
+  try {
+    await d.alerts.apply(actions);
+  } catch {
+    // alerting is best effort; the data path comes first
+  }
 }
 
 export type RouteResult = IngestResult | 'ack-applied' | 'ack-ignored' | 'event-stored';
@@ -22,7 +39,16 @@ export type RouteResult = IngestResult | 'ack-applied' | 'ack-ignored' | 'event-
 export async function routeMessage(topic: string, payload: Buffer | string, d: RouterDeps): Promise<RouteResult> {
   const t = parseNodeTopic(topic);
   if (!t) return 'bad-topic';
-  if (t.kind === 'reading') return handleReadingMessage(topic, payload, d.readings);
+  if (t.kind === 'reading') {
+    const result = await handleReadingMessage(topic, payload, d.readings);
+    if (result === 'stored' && d.alerts) {
+      const r = parseReading(JSON.parse(payload.toString()));
+      if (r && Math.abs(d.now() - r.ts * 1000) <= FRESH_MS) {
+        await applyAlerts(d, actionsFromReading(t.deviceId, t.zoneId, r, { criticalMoisturePct: d.criticalMoisturePct ?? 15 }));
+      }
+    }
+    return result;
+  }
 
   let raw: unknown;
   try {
@@ -34,11 +60,15 @@ export async function routeMessage(topic: string, payload: Buffer | string, d: R
     if (t.kind === 'ack') {
       const ack = ackSchema.safeParse(raw);
       if (!ack.success) return 'invalid';
-      return (await d.dispatcher.handleAck(t.deviceId, t.zoneId, ack.data)) ? 'ack-applied' : 'ack-ignored';
+      const rec = await d.dispatcher.handleAck(t.deviceId, t.zoneId, ack.data);
+      if (!rec) return 'ack-ignored';
+      await applyAlerts(d, actionsFromAck(t.deviceId, t.zoneId, rec.state));
+      return 'ack-applied';
     }
     const ev = eventSchema.safeParse(raw);
     if (!ev.success) return 'invalid';
     await d.pumpLog.addPumpEvent(t.zoneId, ev.data.ts ?? Math.floor(d.now() / 1000), ev.data.kind, ev.data.reason);
+    await applyAlerts(d, actionsFromPumpEvent(t.deviceId, t.zoneId, ev.data));
     return 'event-stored';
   } catch {
     return 'store-error';

@@ -4,6 +4,10 @@ import { Aedes } from 'aedes';
 import mqtt, { type MqttClient } from 'mqtt';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { PgAlertStore } from '../src/alerts/pg-store.js';
+import { actionForExpiredCommand } from '../src/alerts/rules.js';
+import { AlertService } from '../src/alerts/service.js';
+import { sweepOffline } from '../src/alerts/sweep.js';
 import { CommandDispatcher } from '../src/commands/dispatcher.js';
 import { pgWaterGuard } from '../src/commands/water.js';
 import { CommandTracker } from '../src/domain/command-tracker.js';
@@ -93,9 +97,18 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     await admin.end();
   });
 
-  function wire() {
+  async function wire(opts: { ackTimeoutMs?: number; maxAttempts?: number } = {}) {
     const log = new PgPumpLog(pool);
-    const tracker = new CommandTracker({ ackTimeoutMs: 10_000, maxAttempts: 3, maxDurationS: 300, firstId: 9000 });
+    const tracker = new CommandTracker({ ackTimeoutMs: opts.ackTimeoutMs ?? 10_000, maxAttempts: opts.maxAttempts ?? 3, maxDurationS: 300, firstId: 9000 });
+    const sent: string[] = [];
+    const alerts = new AlertService({
+      config: { repeatIntervalMs: 30 * 60_000, utcOffsetMin: 0, summaryHour: null },
+      store: new PgAlertStore(pool),
+      notifier: { notify: async (t) => (sent.push(t), 1) },
+      now: () => Date.now(),
+      onError: (e) => { throw e; },
+    });
+    await alerts.init();
     let publisher: MqttClient | undefined = undefined;
     const dispatcher = new CommandDispatcher({
       tracker,
@@ -105,10 +118,10 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
       },
       audit: log,
       now: () => Date.now(),
-      onAlert: () => undefined,
+      onAlert: (c) => void alerts.apply([actionForExpiredCommand(c)]),
       waterGuard: pgWaterGuard(pool),
     });
-    const deps: RouterDeps = { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now() };
+    const deps: RouterDeps = { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, criticalMoisturePct: 15 };
     const results: string[] = [];
     const sub = startSubscriber({
       url,
@@ -117,13 +130,13 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     });
     perTest.push(sub);
     publisher = sub;
-    return { sub, tracker, dispatcher, results };
+    await new Promise<void>((r) => sub.once('connect', () => r()));
+    await sleep(100); // let the subscription settle
+    return { sub, tracker, dispatcher, results, alerts, sent };
   }
 
   it('stores a valid reading, ignores a duplicate and rejects an invalid one', async () => {
-    const { sub, results } = wire();
-    await new Promise<void>((r) => sub.once('connect', () => r()));
-    await sleep(100);
+    const { results } = await wire();
     const pub = await connect();
     const topic = 'siramin/node-1/zone/2/reading';
     const good = { seq: 7, ts: 1_700_000_000, moisturePct: 41.5, tempC: 24.2, humidityPct: 63, flowLpm: 0, tankEmpty: false };
@@ -140,9 +153,7 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
   });
 
   it('writes a pump event published by a node into pump_event', async () => {
-    const { sub, results } = wire();
-    await new Promise<void>((r) => sub.once('connect', () => r()));
-    await sleep(100);
+    const { results } = await wire();
     const node = await connect();
     await node.publishAsync('siramin/node-1/zone/2/event', JSON.stringify({ ts: 1_700_000_500, kind: 'fault', reason: 'no-flow' }), { qos: 1 });
     expect(await until(() => results.includes('event-stored'))).toBe(true);
@@ -151,9 +162,7 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
   });
 
   it('delivers a command to the node, takes its ack and audits both steps', async () => {
-    const { sub, tracker, dispatcher, results } = wire();
-    await new Promise<void>((r) => sub.once('connect', () => r()));
-    await sleep(100);
+    const { tracker, dispatcher, results } = await wire();
     // A stand-in for the firmware: reads the command topic, answers on the ack topic.
     const node = await connect();
     const received: unknown[] = [];
@@ -177,7 +186,7 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
   });
 
   it('refuses "on" once the zone has used its daily water cap, from real readings', async () => {
-    const { dispatcher } = wire();
+    const { dispatcher } = await wire();
     // zone 1 cap is 10 L. Eight readings a minute apart at 2 L/min = 14 L today.
     await pool.query(
       `INSERT INTO reading (device_id, zone_id, ts, seq, flow_lpm)
@@ -206,5 +215,84 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     // node-1 was just seen; with a tiny interval and a clock 10 minutes ahead it counts as offline
     expect(await pgOfflineDevices(pool, 60_000, () => Date.now())()).toEqual([]);
     expect(await pgOfflineDevices(pool, 60_000, () => Date.now() + 10 * 60_000)()).toEqual(['node-1']);
+  });
+
+  const alertRows = async (type: string) =>
+    (await pool.query('SELECT id, status, severity, zone_id, notified_count FROM alert WHERE type = $1 ORDER BY id', [type])).rows;
+
+  it('turns a node fault event into a stored alert and a notification, and survives a restart', async () => {
+    const { alerts, sent } = await wire();
+    const node = await connect();
+    await node.publishAsync('siramin/node-1/zone/1/event', JSON.stringify({ kind: 'fault', reason: 'tank-empty' }), { qos: 1 });
+    expect(await until(async () => (await alertRows('tank-empty')).length === 1)).toBe(true);
+    await alerts.flush();
+    expect(await alertRows('tank-empty')).toMatchObject([{ status: 'raised', severity: 'critical', zone_id: 1, notified_count: 1 }]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('KRITIS');
+    expect(sent[0]).toContain('node-1 zona 1');
+
+    // the same fault again does not message again
+    await node.publishAsync('siramin/node-1/zone/1/event', JSON.stringify({ kind: 'fault', reason: 'tank-empty' }), { qos: 1 });
+    await sleep(200);
+    expect(sent).toHaveLength(1);
+
+    // a restarted server reloads the active alert and keeps numbering
+    const again = new AlertService({
+      config: { repeatIntervalMs: 30 * 60_000, utcOffsetMin: 0, summaryHour: null },
+      store: new PgAlertStore(pool),
+      notifier: null,
+      now: () => Date.now(),
+      onError: (e) => { throw e; },
+    });
+    await again.init();
+    expect(again.active().map((a) => a.key.type)).toContain('tank-empty');
+  });
+
+  it('raises critical moisture from a fresh reading, clears it with margin, and ignores a replayed old reading', async () => {
+    const { sent } = await wire();
+    const node = await connect();
+    const t = 'siramin/node-1/zone/1/reading';
+    const base = { tempC: 25, humidityPct: 60, flowLpm: 0, tankEmpty: false };
+    const nowS = () => Math.floor(Date.now() / 1000);
+    await node.publishAsync(t, JSON.stringify({ ...base, seq: 100, ts: nowS(), moisturePct: 10 }), { qos: 1 });
+    expect(await until(async () => (await alertRows('critical-moisture')).length === 1)).toBe(true);
+    expect(sent.at(-1)).toContain('PERINGATAN');
+    await node.publishAsync(t, JSON.stringify({ ...base, seq: 101, ts: nowS(), moisturePct: 30 }), { qos: 1 });
+    expect(await until(async () => (await alertRows('critical-moisture'))[0]?.status === 'resolved')).toBe(true);
+    // an hour-old reading (as a buffered replay would be) must not raise anything
+    await node.publishAsync(t, JSON.stringify({ ...base, seq: 102, ts: nowS() - 3600, moisturePct: 5 }), { qos: 1 });
+    await sleep(300);
+    expect(await alertRows('critical-moisture')).toHaveLength(1);
+  });
+
+  it('raises an alert when a command is never acknowledged and clears it when the node finally answers', async () => {
+    const { dispatcher, tracker, alerts } = await wire({ ackTimeoutMs: 80, maxAttempts: 1 });
+    const node = await connect(); // a node that hears nothing: it never subscribed
+    const res = await dispatcher.request({ deviceId: 'node-1', zoneId: 2, action: 'on', durationS: 30 }, 'operator:ani');
+    expect(res.ok).toBe(true);
+    const id = res.ok ? res.command.id : -1;
+    await sleep(150);
+    await dispatcher.tick();
+    expect(tracker.get(id)?.state).toBe('expired');
+    expect(await until(async () => (await alertRows('command-unacknowledged')).length === 1)).toBe(true);
+    await node.publishAsync('siramin/node-1/zone/2/ack', JSON.stringify({ id, status: 'accepted' }), { qos: 1 });
+    expect(await until(async () => (await alertRows('command-unacknowledged'))[0]?.status === 'resolved')).toBe(true);
+    await alerts.flush();
+  });
+
+  it('marks a silent device offline with an alert and brings it back when it reports again', async () => {
+    const { alerts, sent } = await wire();
+    await pool.query("INSERT INTO device (id, name, state, last_seen_at) VALUES ('node-off', 'Silent', 'active', now() - interval '10 minutes')");
+    const offline = await sweepOffline(pool, alerts, 60_000, () => Date.now());
+    expect(offline).toEqual(['node-off']);
+    await alerts.flush();
+    expect((await pool.query("SELECT state FROM device WHERE id = 'node-off'")).rows).toEqual([{ state: 'offline' }]);
+    expect((await alertRows('device-offline')).at(-1)).toMatchObject({ status: 'raised', severity: 'warning' });
+    expect(sent.at(-1)).toContain('node-off');
+
+    const node = await connect();
+    await node.publishAsync('siramin/node-off/zone/3/reading', JSON.stringify({ seq: 1, ts: Math.floor(Date.now() / 1000), moisturePct: 40, tempC: 25, humidityPct: 60, flowLpm: 0, tankEmpty: false }), { qos: 1 });
+    expect(await until(async () => (await pool.query("SELECT state FROM device WHERE id = 'node-off'")).rows[0]?.state === 'active')).toBe(true);
+    expect(await until(async () => (await alertRows('device-offline')).at(-1)?.status === 'resolved')).toBe(true);
   });
 });
