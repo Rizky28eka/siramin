@@ -82,6 +82,8 @@ static void ack(uint32_t id, AckStatus st, const char* reason) {
   if (buildAckJson(id, st, reason, buf, sizeof buf) > 0) publishJson(zoneTopic("ack"), buf);
 }
 
+static SupervisorInput currentInput(uint32_t now);
+
 // Commands arrive on siramin/<id>/cmd/zone/<zone>/pump. The node decides what it accepts.
 static void onMessage(char* t, uint8_t* payload, unsigned int len) {
   (void)t;
@@ -109,6 +111,22 @@ static void onMessage(char* t, uint8_t* payload, unsigned int len) {
     answer(AckStatus::Accepted, "");
     return;
   }
+  if (c.action == CommandAction::ClearFault) {
+    PumpFault before = pump.fault();
+    switch (pump.clearFault(currentInput(now))) {
+      case ClearResult::Cleared:
+        answer(AckStatus::Accepted, "");
+        publishEvent("manual", "fault-cleared");  // the server closes the fault alerts on this
+        break;
+      case ClearResult::NoFault:
+        answer(AckStatus::Rejected, "no-fault");
+        break;
+      case ClearResult::CauseActive:
+        answer(AckStatus::Rejected, faultName(before));  // the cause is still there
+        break;
+    }
+    return;
+  }
   if (pump.fault() != PumpFault::None) {
     answer(AckStatus::Rejected, faultName(pump.fault()));
   } else if (!moistureEverSeen) {
@@ -126,6 +144,11 @@ static bool moistureFresh(uint32_t now) {
   return moistureEverSeen && !isnan(lastMoisture) && (now - lastMoistureMs) < 3 * SAMPLE_INTERVAL_MS;
 }
 
+static SupervisorInput currentInput(uint32_t now) {
+  return SupervisorInput{isnan(lastMoisture) ? 0.0f : lastMoisture, moistureFresh(now), controlFlowLpm,
+                         digitalRead(PIN_TANK_EMPTY) == LOW};
+}
+
 // Runs every CONTROL_INTERVAL_MS: the safety limits live here, not on the server.
 static void controlStep(uint32_t now) {
   uint32_t pulses = flowPulses;
@@ -134,9 +157,7 @@ static void controlStep(uint32_t now) {
   pulsesAtLastControl = pulses;
   lastControlMs = now;
 
-  SupervisorInput in{isnan(lastMoisture) ? 0.0f : lastMoisture, moistureFresh(now), controlFlowLpm,
-                     digitalRead(PIN_TANK_EMPTY) == LOW};
-  bool on = pump.update(in, now);
+  bool on = pump.update(currentInput(now), now);
   driveRelay(on);
 
   if (on != pumpWasRunning) {

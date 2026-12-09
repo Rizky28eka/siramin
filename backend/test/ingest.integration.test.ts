@@ -217,8 +217,13 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     expect(await pgOfflineDevices(pool, 60_000, () => Date.now() + 10 * 60_000)()).toEqual(['node-1']);
   });
 
-  const alertRows = async (type: string) =>
-    (await pool.query('SELECT id, status, severity, zone_id, notified_count FROM alert WHERE type = $1 ORDER BY id', [type])).rows;
+  const alertRows = async (type: string, zone?: number) =>
+    (
+      await pool.query(
+        'SELECT id, status, severity, zone_id, notified_count FROM alert WHERE type = $1 AND ($2::int IS NULL OR zone_id = $2) ORDER BY id',
+        [type, zone ?? null],
+      )
+    ).rows;
 
   it('turns a node fault event into a stored alert and a notification, and survives a restart', async () => {
     const { alerts, sent } = await wire();
@@ -294,5 +299,32 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     await node.publishAsync('siramin/node-off/zone/3/reading', JSON.stringify({ seq: 1, ts: Math.floor(Date.now() / 1000), moisturePct: 40, tempC: 25, humidityPct: 60, flowLpm: 0, tankEmpty: false }), { qos: 1 });
     expect(await until(async () => (await pool.query("SELECT state FROM device WHERE id = 'node-off'")).rows[0]?.state === 'active')).toBe(true);
     expect(await until(async () => (await alertRows('device-offline')).at(-1)?.status === 'resolved')).toBe(true);
+  });
+
+  it('an operator clears a latched fault end to end: command, node answer, alert closed', async () => {
+    const { dispatcher, alerts, sent } = await wire();
+    const node = await connect();
+    // 1. the node latches a no-flow fault
+    await node.publishAsync('siramin/node-1/zone/3/event', JSON.stringify({ kind: 'fault', reason: 'no-flow' }), { qos: 1 });
+    expect(await until(async () => (await alertRows('no-flow', 3)).length === 1)).toBe(true);
+    expect((await alertRows('no-flow', 3))[0]).toMatchObject({ status: 'raised', zone_id: 3 });
+    // 2. a stand-in for the firmware: it accepts clear-fault, answers, and reports the event
+    const seen: unknown[] = [];
+    node.on('message', (_t, p) => {
+      const cmd = JSON.parse(p.toString());
+      seen.push(cmd);
+      void node.publishAsync('siramin/node-1/zone/3/ack', JSON.stringify({ id: cmd.id, status: 'accepted' }), { qos: 1 });
+      void node.publishAsync('siramin/node-1/zone/3/event', JSON.stringify({ kind: 'manual', reason: 'fault-cleared' }), { qos: 1 });
+    });
+    await node.subscribeAsync('siramin/node-1/cmd/zone/3/pump', { qos: 1 });
+    const res = await dispatcher.request({ deviceId: 'node-1', zoneId: 3, action: 'clear-fault' }, 'owner:budi');
+    expect(res.ok).toBe(true);
+    // 3. the alert closes, who did it is in the audit log, and the closing message went out
+    expect(await until(async () => (await alertRows('no-flow', 3))[0]?.status === 'resolved')).toBe(true);
+    await alerts.flush();
+    expect(seen).toMatchObject([{ action: 'clear-fault' }]);
+    const audit = await pool.query("SELECT actor, action FROM audit_log WHERE detail->>'action' = 'clear-fault' ORDER BY id");
+    expect(audit.rows).toEqual([{ actor: 'owner:budi', action: 'pump.command.request' }]);
+    expect(sent.some((t) => t.includes('SELESAI'))).toBe(true);
   });
 });

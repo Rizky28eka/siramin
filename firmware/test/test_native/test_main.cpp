@@ -194,7 +194,7 @@ void test_supervisor_fault_cancels_manual_so_it_does_not_resume() {
   TEST_ASSERT_TRUE(s.update(sup(60, true, 1.0f, false), 2000));
   TEST_ASSERT_FALSE(s.update(sup(60, true, 1.0f, true), 3000));   // tank empties
   TEST_ASSERT_EQUAL((int)PumpFault::EmptyTank, (int)s.fault());
-  s.clearFault();                                                  // operator refills and clears
+  TEST_ASSERT_EQUAL((int)ClearResult::Cleared, (int)s.clearFault(sup(60, true, 0, false)));  // operator refills and clears
   TEST_ASSERT_FALSE(s.update(sup(60, true, 1.0f, false), 4000));   // old command must not restart
 }
 
@@ -281,6 +281,62 @@ void test_sequencer_remembers_the_answer_to_repeat_it() {
   TEST_ASSERT_EQUAL_STRING("a-reason-that-i", q.lastReason());              // truncated, never overflows
 }
 
+// ---- task 2.7: operator clears a latched fault ----
+
+void test_clear_fault_without_fault_changes_nothing() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);
+  TEST_ASSERT_EQUAL((int)ClearResult::NoFault, (int)s.clearFault(sup(60, true, 0, false)));
+}
+
+void test_clear_fault_refused_while_tank_is_still_empty() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);
+  s.update(sup(60, true, 0, true), 1000);                                    // tank empties: latched
+  TEST_ASSERT_EQUAL((int)PumpFault::EmptyTank, (int)s.fault());
+  TEST_ASSERT_EQUAL((int)ClearResult::CauseActive, (int)s.clearFault(sup(60, true, 0, true)));
+  TEST_ASSERT_EQUAL((int)PumpFault::EmptyTank, (int)s.fault());             // still latched
+  TEST_ASSERT_EQUAL((int)ClearResult::Cleared, (int)s.clearFault(sup(60, true, 0, false)));
+  TEST_ASSERT_EQUAL((int)PumpFault::None, (int)s.fault());
+}
+
+void test_clear_fault_refused_while_sensor_is_still_invalid() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);                                      // armed
+  TEST_ASSERT_TRUE(s.update(sup(20, true, 1.0f, false), 1000));              // dry soil: automatic run starts
+  s.update(sup(0, false, 1.0f, false), 2000);                                // sensor lost while running
+  TEST_ASSERT_EQUAL((int)PumpFault::SensorInvalid, (int)s.fault());
+  TEST_ASSERT_FALSE(s.running());
+  TEST_ASSERT_EQUAL((int)ClearResult::CauseActive, (int)s.clearFault(sup(0, false, 0, false)));
+  TEST_ASSERT_EQUAL((int)PumpFault::SensorInvalid, (int)s.fault());
+  TEST_ASSERT_EQUAL((int)ClearResult::Cleared, (int)s.clearFault(sup(55, true, 0, false)));
+}
+
+void test_clear_no_flow_is_the_operators_call_and_a_repeat_latches_again() {
+  PumpConfig cfg;                                                            // flowGraceMs = 15000
+  PumpSupervisor s{cfg, 300000};
+  s.update(sup(60, true, 0, false), 0);
+  s.manualStart(300000, 1000);
+  s.update(sup(60, true, 0, false), 2000);                                   // starts with no flow
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 0, false), 2000 + 15000));
+  TEST_ASSERT_EQUAL((int)PumpFault::NoFlow, (int)s.fault());
+  TEST_ASSERT_EQUAL((int)ClearResult::Cleared, (int)s.clearFault(sup(60, true, 0, false)));
+  // the line is still blocked: the next run must stop and latch again, not run on
+  s.manualStart(300000, 200000);
+  TEST_ASSERT_TRUE(s.update(sup(60, true, 0, false), 200000));
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 0, false), 200000 + 15000));
+  TEST_ASSERT_EQUAL((int)PumpFault::NoFlow, (int)s.fault());
+}
+
+void test_parse_clear_fault() {
+  PumpCommand c{};
+  TEST_ASSERT_EQUAL((int)ParseResult::Ok, (int)parse("{\"id\":5,\"action\":\"clear-fault\"}", c));
+  TEST_ASSERT_EQUAL((int)CommandAction::ClearFault, (int)c.action);
+  TEST_ASSERT_EQUAL_UINT32(5, c.id);
+  TEST_ASSERT_EQUAL_UINT32(0, c.durationS);
+  TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"action\":\"clear-fault\"}", c));   // still needs an id
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -309,5 +365,10 @@ int main(int, char**) {
   RUN_TEST(test_payload_builders_refuse_unsafe_text_and_small_buffers);
   RUN_TEST(test_sequencer_classifies_new_duplicate_and_stale_ids);
   RUN_TEST(test_sequencer_remembers_the_answer_to_repeat_it);
+  RUN_TEST(test_clear_fault_without_fault_changes_nothing);
+  RUN_TEST(test_clear_fault_refused_while_tank_is_still_empty);
+  RUN_TEST(test_clear_fault_refused_while_sensor_is_still_invalid);
+  RUN_TEST(test_clear_no_flow_is_the_operators_call_and_a_repeat_latches_again);
+  RUN_TEST(test_parse_clear_fault);
   return UNITY_END();
 }

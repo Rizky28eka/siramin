@@ -32,6 +32,9 @@ struct SupervisorInput {
 // Owns the pump controller and the manual command so the rules that tie them together
 // are in one tested place: a fault cancels a manual command, and nothing runs before
 // the first valid sensor reading after boot.
+// Result of an operator asking to clear a latched fault.
+enum class ClearResult : uint8_t { Cleared, NoFault, CauseActive };
+
 class PumpSupervisor {
  public:
   PumpSupervisor(PumpConfig cfg, uint32_t maxManualMs) : pump_(cfg), manual_(maxManualMs) {}
@@ -40,7 +43,10 @@ class PumpSupervisor {
   bool update(const SupervisorInput& in, uint32_t nowMs);
   bool running() const { return pump_.running(); }
   PumpFault fault() const { return pump_.fault(); }
-  void clearFault() { pump_.clearFault(); }
+  // Clears a latched fault only when its cause is gone: the tank is no longer empty, or the
+  // sensor reads again. For no-flow and maximum-run the machine cannot tell whether the line
+  // is fixed, so that is the operator's call; a repeat latches the fault again.
+  ClearResult clearFault(const SupervisorInput& in);
   bool manualActive(uint32_t nowMs) const { return manual_.active(nowMs); }
 
  private:

@@ -14,6 +14,15 @@ bool ManualCommand::active(uint32_t nowMs) const {
   return active_ && (uint32_t)(nowMs - startedAt_) < grantedMs_;
 }
 
+ClearResult PumpSupervisor::clearFault(const SupervisorInput& in) {
+  PumpFault f = pump_.fault();
+  if (f == PumpFault::None) return ClearResult::NoFault;
+  if (f == PumpFault::EmptyTank && in.tankEmpty) return ClearResult::CauseActive;
+  if (f == PumpFault::SensorInvalid && !in.moistureValid) return ClearResult::CauseActive;
+  pump_.clearFault();
+  return ClearResult::Cleared;
+}
+
 bool PumpSupervisor::update(const SupervisorInput& in, uint32_t nowMs) {
   PumpInput pi{in.moisturePct, in.moistureValid, in.flowLpm, in.tankEmpty,
                manual_.active(nowMs)};

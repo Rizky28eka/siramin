@@ -119,6 +119,16 @@ describe('CommandDispatcher', () => {
   });
 });
 
+describe('clearing a fault through the dispatcher', () => {
+  it('publishes the command, audits who asked, and is never blocked by the water cap', async () => {
+    const r = rig(async () => ({ usedL: 999, capL: 1 }));
+    const res = await r.dispatcher.request({ deviceId: 'node-1', zoneId: 1, action: 'clear-fault' }, 'owner:budi');
+    expect(res.ok).toBe(true);
+    expect(JSON.parse(r.published[0]!.payload)).toEqual({ id: 500, action: 'clear-fault' });
+    expect(r.audit[0]).toMatchObject({ actor: 'owner:budi', action: 'pump.command.request', detail: { action: 'clear-fault' } });
+  });
+});
+
 describe('routeMessage', () => {
   function deps() {
     const events: unknown[] = [];

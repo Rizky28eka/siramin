@@ -7,8 +7,9 @@ namespace siramin {
 
 // Command published by the backend to siramin/<deviceId>/cmd/zone/<zone>/pump:
 //   {"id":12,"action":"on","durationS":120}   or   {"id":13,"action":"off"}
+//   or   {"id":14,"action":"clear-fault"}  (an operator clears a latched fault)
 // "on" always carries a duration; the node still caps it (see PumpSupervisor).
-enum class CommandAction : uint8_t { On, Off };
+enum class CommandAction : uint8_t { On, Off, ClearFault };
 constexpr uint32_t kMaxCommandDurationS = 86400;  // sanity ceiling for parsing only
 
 struct PumpCommand {

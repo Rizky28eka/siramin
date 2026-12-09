@@ -11,6 +11,8 @@ export const pumpCommandSchema = z.discriminatedUnion('action', [
     durationS: z.number().int().min(1).max(MAX_COMMAND_DURATION_S),
   }),
   z.object({ id: z.number().int().nonnegative(), action: z.literal('off') }).strict(),
+  // An operator clears a latched fault; the node accepts it only once the cause is gone.
+  z.object({ id: z.number().int().nonnegative(), action: z.literal('clear-fault') }).strict(),
 ]);
 export type PumpCommandPayload = z.infer<typeof pumpCommandSchema>;
 
@@ -30,17 +32,19 @@ export const eventSchema = z.object({
 });
 export type PumpEventPayload = z.infer<typeof eventSchema>;
 
+export type PumpAction = 'on' | 'off' | 'clear-fault';
+
 export interface CommandTarget {
   id: number;
   deviceId: string;
   zoneId: number;
-  action: 'on' | 'off';
+  action: PumpAction;
   durationS?: number | undefined;
 }
 
 export function buildCommandMessage(c: CommandTarget): { topic: string; payload: string } {
   const body: PumpCommandPayload =
-    c.action === 'on' ? { id: c.id, action: 'on', durationS: c.durationS ?? 0 } : { id: c.id, action: 'off' };
+    c.action === 'on' ? { id: c.id, action: 'on', durationS: c.durationS ?? 0 } : { id: c.id, action: c.action };
   return {
     topic: `siramin/${c.deviceId}/cmd/zone/${c.zoneId}/pump`,
     payload: JSON.stringify(pumpCommandSchema.parse(body)),

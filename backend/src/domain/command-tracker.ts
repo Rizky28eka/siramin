@@ -1,4 +1,4 @@
-import type { Ack } from './command.js';
+import type { Ack, PumpAction } from './command.js';
 
 // requested: waiting to be published (or to be published again)
 // delivered: published, waiting for the node's ack
@@ -11,7 +11,7 @@ export interface CommandRecord {
   id: number;
   deviceId: string;
   zoneId: number;
-  action: 'on' | 'off';
+  action: PumpAction;
   durationS?: number | undefined;
   state: CommandState;
   attempts: number;
@@ -31,7 +31,7 @@ export interface TrackerOptions {
 export interface CreateInput {
   deviceId: string;
   zoneId: number;
-  action: 'on' | 'off';
+  action: PumpAction;
   durationS?: number | undefined;
 }
 
@@ -55,10 +55,16 @@ export class CommandTracker {
       if (d === undefined || !Number.isInteger(d) || d < 1) return { ok: false, error: 'an "on" command needs a duration of at least 1 second' };
       if (d > this.opts.maxDurationS) return { ok: false, error: `duration exceeds the configured maximum of ${this.opts.maxDurationS} s` };
     } else if (input.durationS !== undefined) {
-      return { ok: false, error: 'an "off" command has no duration' };
+      return { ok: false, error: `a "${input.action}" command has no duration` };
     }
+    // A newer command replaces an older pending one of the same kind for the zone. Moving the
+    // pump (on/off) and clearing a fault are separate kinds: asking to clear a fault must never
+    // cancel the retries of an unacknowledged "off", nor the other way round.
+    const kind = (a: PumpAction) => (a === 'clear-fault' ? 'maintenance' : 'motion');
     for (const c of this.commands.values()) {
-      if (c.deviceId === input.deviceId && c.zoneId === input.zoneId && !FINAL.has(c.state)) c.state = 'superseded';
+      if (c.deviceId === input.deviceId && c.zoneId === input.zoneId && !FINAL.has(c.state) && kind(c.action) === kind(input.action)) {
+        c.state = 'superseded';
+      }
     }
     const command: CommandRecord = {
       id: this.nextId++,

@@ -18,6 +18,8 @@ ParseResult parsePumpCommand(const char* json, size_t len, PumpCommand& out) {
     if (d == 0 || d > kMaxCommandDurationS) return ParseResult::Invalid;
     c.action = CommandAction::On;
     c.durationS = d;
+  } else if (strcmp(action, "clear-fault") == 0) {
+    c.action = CommandAction::ClearFault;
   } else if (strcmp(action, "off") != 0) {
     return ParseResult::Invalid;
   }

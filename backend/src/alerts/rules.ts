@@ -1,3 +1,4 @@
+import type { PumpAction } from '../domain/command.js';
 import type { Reading } from '../domain/reading.js';
 import type { AlertKey, AlertType } from '../domain/alerts.js';
 
@@ -38,7 +39,7 @@ export function actionsFromReading(deviceId: string, zoneId: number, r: Reading,
   return out;
 }
 
-export function actionForExpiredCommand(c: { id: number; deviceId: string; zoneId: number; action: 'on' | 'off' }): AlertAction {
+export function actionForExpiredCommand(c: { id: number; deviceId: string; zoneId: number; action: PumpAction }): AlertAction {
   return {
     op: 'raise',
     key: { type: 'command-unacknowledged', deviceId: c.deviceId, zoneId: c.zoneId },

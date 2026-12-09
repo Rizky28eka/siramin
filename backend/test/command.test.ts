@@ -18,6 +18,31 @@ describe('pumpCommandSchema', () => {
   ])('rejects %j', (c) => expect(pumpCommandSchema.safeParse(c).success).toBe(false));
 });
 
+describe('clear-fault command', () => {
+  it('is accepted without a duration and refused with one', () => {
+    expect(pumpCommandSchema.safeParse({ id: 5, action: 'clear-fault' }).success).toBe(true);
+    expect(pumpCommandSchema.safeParse({ id: 5, action: 'clear-fault', durationS: 10 }).success).toBe(false);
+  });
+  it('is published on the same topic with the payload the firmware parses', () => {
+    const m = buildCommandMessage({ id: 5, deviceId: 'node-1', zoneId: 2, action: 'clear-fault' });
+    expect(m.topic).toBe('siramin/node-1/cmd/zone/2/pump');
+    expect(JSON.parse(m.payload)).toEqual({ id: 5, action: 'clear-fault' });
+  });
+  it('the tracker refuses a duration on it, and it neither replaces nor is replaced by on/off commands', () => {
+    const t = new CommandTracker(opts);
+    expect(t.create({ deviceId: 'node-1', zoneId: 1, action: 'clear-fault', durationS: 5 }, 0)).toMatchObject({ ok: false });
+    const off = created(t, { deviceId: 'node-1', zoneId: 1, action: 'off' } as never);
+    const clear = created(t, { deviceId: 'node-1', zoneId: 1, action: 'clear-fault' } as never);
+    expect(t.get(off.id)?.state).toBe('requested');     // an unacknowledged "off" keeps being retried
+    created(t, on);                                       // a new "on" replaces the "off", not the clear
+    expect(t.get(off.id)?.state).toBe('superseded');
+    expect(t.get(clear.id)?.state).toBe('requested');
+    const clear2 = created(t, { deviceId: 'node-1', zoneId: 1, action: 'clear-fault' } as never);
+    expect(t.get(clear.id)?.state).toBe('superseded');  // two pending clears: only the newest
+    expect(t.get(clear2.id)?.state).toBe('requested');
+  });
+});
+
 describe('ack and event schemas', () => {
   it('parses what the firmware sends', () => {
     expect(ackSchema.parse({ id: 12, status: 'rejected', reason: 'tank-empty' })).toEqual({ id: 12, status: 'rejected', reason: 'tank-empty' });
