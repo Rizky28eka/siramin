@@ -17,6 +17,10 @@ struct ReadingSample {
 // Pulses counted over elapsedMs -> litres per minute. 0 on bad input.
 float flowLpm(uint32_t pulses, uint32_t elapsedMs, float pulsesPerLitre);
 
+// True when every measured value is inside its physical range. The clock (ts) is not checked,
+// so a reading taken before the clock synchronised can still be buffered.
+bool sampleValuesValid(const ReadingSample& s);
+
 // Writes the JSON the backend's readingSchema expects. Returns the length written,
 // or 0 when the sample is outside the physical ranges (never published), the clock
 // is unsynchronised, or the buffer is too small. Output is always NUL-terminated

@@ -9,11 +9,15 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <Wire.h>
+#include <esp_timer.h>
 #include <time.h>
 
 #include "config.h"
 #include "command_codec.h"
 #include "filters.h"
+#include "littlefs_records.h"
+#include "reading_journal.h"
+#include "reading_ring.h"
 #include "pump_supervisor.h"
 #include "reading_payload.h"
 
@@ -44,6 +48,12 @@ static bool pumpWasRunning = false;
 static PumpFault lastFault = PumpFault::None;
 static CommandSequencer sequencer;
 static uint32_t seq = 0;
+static BufferedReading bufferStore[BUFFER_CAPACITY];
+static ReadingRing ring(bufferStore, BUFFER_CAPACITY);
+static LittleFsRecords fsRecords(JOURNAL_PATH);
+static ReadingJournal journal(fsRecords, BUFFER_CAPACITY);
+static uint32_t lastReplayMs = 0;
+static uint32_t lastFixMs = 0;
 static uint32_t lastSampleMs = 0;
 static uint32_t lastWifiTryMs = 0;
 static uint32_t lastMqttTryMs = 0;
@@ -202,6 +212,37 @@ static float sampleMedian(Fn read) {
   return n == 0 ? NAN : medianOf(v, n);
 }
 
+static uint32_t monoSeconds() { return (uint32_t)(esp_timer_get_time() / 1000000ULL); }
+
+// Sends buffered readings oldest-first, a few per call. A reading leaves the ring only after
+// the publish call succeeded. Readings taken before the clock synchronised get their real time
+// first. Caveat: PubSubClient publishes at QoS 0, so "succeeded" means written to the socket,
+// not acknowledged by the broker; the server reports gaps in seq (see docs/implementasi.md).
+static void drainBuffer(uint32_t now, bool force = false) {
+  if (ring.empty()) return;
+  uint32_t unixNow = (uint32_t)time(nullptr);
+  if (unixNow >= MIN_VALID_UNIX_TS && (force || now - lastFixMs >= 1000)) {
+    lastFixMs = now;
+    ring.fixTimestamps(monoSeconds(), unixNow, MIN_VALID_UNIX_TS);
+  }
+  if (!mqtt.connected()) return;
+  if (!force && now - lastReplayMs < REPLAY_MIN_GAP_MS) return;
+  lastReplayMs = now;
+  char buf[192];
+  for (int i = 0; i < REPLAY_BATCH && !ring.empty(); i++) {
+    const BufferedReading* r = ring.oldest();
+    if (buildReadingJson(r->sample, buf, sizeof buf) == 0) {
+      if (r->sample.ts == 0) break;  // time still unknown: keep it, try again after NTP
+      ring.popOldest();              // cannot be sent as it is; do not block the ones behind it
+      continue;
+    }
+    if (!mqtt.publish(topic.c_str(), buf)) break;
+    ring.popOldest();
+    Serial.println(buf);
+  }
+  if (ring.empty()) journal.onDrained();
+}
+
 static void sampleAndPublish(uint32_t now) {
   float t = shtOk ? sampleMedian([] { return sht31.readTemperature(); }) : NAN;
   float h = shtOk ? sampleMedian([] { return sht31.readHumidity(); }) : NAN;
@@ -223,19 +264,21 @@ static void sampleAndPublish(uint32_t now) {
   uint32_t elapsed = now - lastSampleMs;
   float flow = flowLpm(pulses, elapsed, FLOW_PULSES_PER_LITRE);
 
-  ReadingSample s{seq, (uint32_t)time(nullptr), moisture, t, h, flow,
+  uint32_t unixNow = (uint32_t)time(nullptr);
+  ReadingSample s{seq, unixNow >= MIN_VALID_UNIX_TS ? unixNow : 0, moisture, t, h, flow,
                   digitalRead(PIN_TANK_EMPTY) == LOW};
-  char buf[192];
-  if (buildReadingJson(s, buf, sizeof buf) == 0) {
-    Serial.println("reading skipped: invalid value or clock not synchronised");
+  if (!sampleValuesValid(s)) {
+    Serial.println("reading skipped: invalid sensor value");
     return;
   }
   seq++;  // only advance on a reading that exists
-  if (mqtt.connected() && mqtt.publish(topic.c_str(), buf)) {
-    Serial.println(buf);
-  } else {
-    // Offline buffering (LittleFS) is phase 3; for now the reading is dropped.
-    Serial.println("not published: broker unreachable");
+  // Every reading goes through the ring, so the server always sees them oldest-first.
+  if (ring.push(s, monoSeconds())) Serial.println("buffer full: oldest reading dropped");
+  drainBuffer(now, true);
+  // Still unsent (broker or network down)? Keep it across a reboot as well.
+  const BufferedReading* newest = ring.at(ring.size() - 1);
+  if (newest && newest->sample.seq == s.seq && newest->sample.ts != 0 && !journal.onUnsent(newest->sample, ring)) {
+    Serial.println("could not write the reading to flash; it stays in memory only");
   }
 }
 
@@ -252,6 +295,16 @@ void setup() {
   if (!shtOk) Serial.println("SHT31 not found: temperature/humidity readings will be skipped");
 
   topic = zoneTopic("reading");
+  if (fsRecords.begin()) {
+    size_t n = journal.load(ring);
+    for (size_t i = 0; i < ring.size(); i++) {  // keep seq increasing across a reboot
+      uint32_t q = ring.at(i)->sample.seq;
+      if (q >= seq) seq = q + 1;
+    }
+    Serial.printf("restored %u unsent readings from flash\n", (unsigned)n);
+  } else {
+    Serial.println("LittleFS unavailable: readings are buffered in memory only");
+  }
 #if MQTT_USE_TLS
   tlsClient.setCACert(MQTT_CA_PEM);
   mqtt.setClient(tlsClient);
@@ -273,6 +326,7 @@ void loop() {
   ensureMqtt(now);
   mqtt.loop();
   if (now - lastControlMs >= CONTROL_INTERVAL_MS) controlStep(now);
+  drainBuffer(now);
   if (now - lastSampleMs >= SAMPLE_INTERVAL_MS) {
     sampleAndPublish(now);
     lastSampleMs = now;

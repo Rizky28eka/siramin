@@ -7,7 +7,10 @@
 #include "pump_supervisor.h"
 #include "command_codec.h"
 #include "reading_ring.h"
+#include <array>
 #include <deque>
+#include <vector>
+#include "reading_journal.h"
 
 using namespace siramin;
 
@@ -399,7 +402,8 @@ void test_ring_matches_a_reference_queue_over_many_wraparounds() {
     seed = seed * 1664525u + 1013904223u;          // deterministic pseudo-random
     if ((seed >> 16) % 3 != 0) {                    // push twice as often as pop
       bool expectDrop = ref.size() == 5;
-      bool dropped = r.push(rs(++seq), seq);
+      uint32_t q = ++seq;
+      bool dropped = r.push(rs(q), q);
       TEST_ASSERT_EQUAL(expectDrop, dropped);
       if (expectDrop) { ref.pop_front(); lost++; }
       ref.push_back(seq);
@@ -442,6 +446,169 @@ void test_ring_does_not_invent_timestamps_without_a_valid_clock() {
   TEST_ASSERT_EQUAL_UINT32(0, r.oldest()->sample.ts);
 }
 
+// ---- task 3.5: record format and journal (the file system itself is faked) ----
+
+struct FakeStorage : RecordStorage {
+  std::vector<std::array<uint8_t, kRecordSize>> recs;
+  bool failAppend = false;
+  int clears = 0;
+  size_t recordCount() override { return recs.size(); }
+  bool readRecord(size_t i, uint8_t* out) override {
+    if (i >= recs.size()) return false;
+    memcpy(out, recs[i].data(), kRecordSize);
+    return true;
+  }
+  bool appendRecord(const uint8_t* r) override {
+    if (failAppend) return false;
+    std::array<uint8_t, kRecordSize> a;
+    memcpy(a.data(), r, kRecordSize);
+    recs.push_back(a);
+    return true;
+  }
+  bool clear() override { recs.clear(); clears++; return true; }
+};
+
+void test_sample_values_valid_ignores_the_clock() {
+  ReadingSample ok{1, 0, 40, 25, 60, 0, false};      // ts 0: clock unknown, still a valid reading
+  TEST_ASSERT_TRUE(sampleValuesValid(ok));
+  ok.moisturePct = NAN;
+  TEST_ASSERT_FALSE(sampleValuesValid(ok));
+  ok = ReadingSample{1, 0, 140, 25, 60, 0, false};
+  TEST_ASSERT_FALSE(sampleValuesValid(ok));
+}
+
+void test_record_roundtrip_and_any_flipped_byte_is_rejected() {
+  uint8_t rec[kRecordSize];
+  ReadingSample in{4242, 1700000123u, 41.25f, 24.5f, 63.0f, 1.75f, true};
+  encodeRecord(in, rec);
+  ReadingSample out{};
+  TEST_ASSERT_TRUE(decodeRecord(rec, out));
+  TEST_ASSERT_EQUAL_UINT32(4242, out.seq);
+  TEST_ASSERT_EQUAL_UINT32(1700000123u, out.ts);
+  TEST_ASSERT_EQUAL_FLOAT(41.25f, out.moisturePct);
+  TEST_ASSERT_EQUAL_FLOAT(1.75f, out.flowLpm);
+  TEST_ASSERT_TRUE(out.tankEmpty);
+  for (size_t i = 0; i < kRecordSize; i++) {         // a torn or damaged write must never decode
+    uint8_t bad[kRecordSize];
+    memcpy(bad, rec, kRecordSize);
+    bad[i] ^= 0x01;
+    TEST_ASSERT_FALSE_MESSAGE(decodeRecord(bad, out), "a flipped byte was accepted");
+  }
+  uint8_t zeros[kRecordSize] = {0};
+  TEST_ASSERT_FALSE(decodeRecord(zeros, out));
+}
+
+void test_record_with_valid_crc_but_impossible_values_is_rejected() {
+  uint8_t rec[kRecordSize];
+  encodeRecord(ReadingSample{1, 1700000000u, 140, 25, 60, 0, false}, rec);   // moisture 140 %
+  ReadingSample out{};
+  TEST_ASSERT_FALSE(decodeRecord(rec, out));
+  encodeRecord(ReadingSample{1, 0, 40, 25, 60, 0, false}, rec);              // no time: never persisted
+  TEST_ASSERT_FALSE(decodeRecord(rec, out));
+}
+
+void test_journal_restores_unsent_readings_in_order_after_a_reboot() {
+  FakeStorage fs;
+  BufferedReading mem[8];
+  ReadingRing ring(mem, 8);
+  ReadingJournal j(fs, 8);
+  for (uint32_t q = 1; q <= 3; q++) {
+    ring.push(rs(q, 1700000000u + q), 10 * q);
+    TEST_ASSERT_TRUE(j.onUnsent(rs(q, 1700000000u + q), ring));
+  }
+  // reboot: a new, empty ring and a journal over the same file
+  BufferedReading mem2[8];
+  ReadingRing ring2(mem2, 8);
+  ReadingJournal j2(fs, 8);
+  TEST_ASSERT_EQUAL_UINT32(3, (uint32_t)j2.load(ring2));
+  TEST_ASSERT_EQUAL_UINT32(1, ring2.at(0)->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(3, ring2.at(2)->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(1700000001u, ring2.at(0)->sample.ts);    // original time kept
+}
+
+void test_journal_never_persists_a_reading_without_a_time() {
+  FakeStorage fs;
+  BufferedReading mem[4];
+  ReadingRing ring(mem, 4);
+  ReadingJournal j(fs, 4);
+  ring.push(rs(1, 0), 5);
+  TEST_ASSERT_FALSE(j.onUnsent(rs(1, 0), ring));
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)fs.recs.size());
+}
+
+void test_journal_is_cleared_once_everything_was_sent() {
+  FakeStorage fs;
+  BufferedReading mem[4];
+  ReadingRing ring(mem, 4);
+  ReadingJournal j(fs, 4);
+  ring.push(rs(1), 0);
+  j.onUnsent(rs(1), ring);
+  j.onDrained();
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)fs.recs.size());
+  BufferedReading mem2[4];
+  ReadingRing ring2(mem2, 4);
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)ReadingJournal(fs, 4).load(ring2));
+}
+
+void test_journal_stays_bounded_by_compacting_to_the_newest_readings() {
+  FakeStorage fs;
+  BufferedReading mem[4];
+  ReadingRing ring(mem, 4);
+  ReadingJournal j(fs, 4);
+  for (uint32_t q = 1; q <= 30; q++) {              // a long outage: ring keeps only the newest 4
+    ring.push(rs(q, 1700000000u + q), q);
+    j.onUnsent(rs(q, 1700000000u + q), ring);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(2 * 4, (uint32_t)fs.recs.size());
+  }
+  BufferedReading mem2[4];
+  ReadingRing ring2(mem2, 4);
+  ReadingJournal(fs, 4).load(ring2);
+  TEST_ASSERT_EQUAL_UINT32(4, (uint32_t)ring2.size());
+  TEST_ASSERT_EQUAL_UINT32(27, ring2.at(0)->sample.seq);             // the newest four survive
+  TEST_ASSERT_EQUAL_UINT32(30, ring2.at(3)->sample.seq);
+}
+
+void test_journal_skips_a_damaged_record_and_keeps_the_rest() {
+  FakeStorage fs;
+  BufferedReading mem[8];
+  ReadingRing ring(mem, 8);
+  ReadingJournal j(fs, 8);
+  for (uint32_t q = 1; q <= 3; q++) { ring.push(rs(q, 1700000000u + q), q); j.onUnsent(rs(q, 1700000000u + q), ring); }
+  fs.recs[1][9] ^= 0xFF;                            // damage the middle record
+  BufferedReading mem2[8];
+  ReadingRing ring2(mem2, 8);
+  TEST_ASSERT_EQUAL_UINT32(2, (uint32_t)ReadingJournal(fs, 8).load(ring2));
+  TEST_ASSERT_EQUAL_UINT32(1, ring2.at(0)->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(3, ring2.at(1)->sample.seq);
+}
+
+void test_journal_write_failure_is_counted_and_the_reading_stays_in_memory() {
+  FakeStorage fs;
+  fs.failAppend = true;
+  BufferedReading mem[4];
+  ReadingRing ring(mem, 4);
+  ReadingJournal j(fs, 4);
+  ring.push(rs(1), 0);
+  TEST_ASSERT_FALSE(j.onUnsent(rs(1), ring));
+  TEST_ASSERT_EQUAL_UINT32(1, j.writeErrors());
+  TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)ring.size());
+}
+
+void test_journal_load_keeps_only_the_newest_when_the_file_is_larger_than_the_ring() {
+  FakeStorage fs;
+  BufferedReading big[10];
+  ReadingRing bigRing(big, 10);
+  ReadingJournal w(fs, 10);
+  for (uint32_t q = 1; q <= 10; q++) { bigRing.push(rs(q, 1700000000u + q), q); w.onUnsent(rs(q, 1700000000u + q), bigRing); }
+  BufferedReading small[3];
+  ReadingRing smallRing(small, 3);
+  ReadingJournal r(fs, 3);
+  r.load(smallRing);
+  TEST_ASSERT_EQUAL_UINT32(8, smallRing.at(0)->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(10, smallRing.at(2)->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(7, smallRing.lost());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -481,5 +648,15 @@ int main(int, char**) {
   RUN_TEST(test_ring_matches_a_reference_queue_over_many_wraparounds);
   RUN_TEST(test_ring_fixes_unsynchronised_timestamps_from_uptime);
   RUN_TEST(test_ring_does_not_invent_timestamps_without_a_valid_clock);
+  RUN_TEST(test_sample_values_valid_ignores_the_clock);
+  RUN_TEST(test_record_roundtrip_and_any_flipped_byte_is_rejected);
+  RUN_TEST(test_record_with_valid_crc_but_impossible_values_is_rejected);
+  RUN_TEST(test_journal_restores_unsent_readings_in_order_after_a_reboot);
+  RUN_TEST(test_journal_never_persists_a_reading_without_a_time);
+  RUN_TEST(test_journal_is_cleared_once_everything_was_sent);
+  RUN_TEST(test_journal_stays_bounded_by_compacting_to_the_newest_readings);
+  RUN_TEST(test_journal_skips_a_damaged_record_and_keeps_the_rest);
+  RUN_TEST(test_journal_write_failure_is_counted_and_the_reading_stays_in_memory);
+  RUN_TEST(test_journal_load_keeps_only_the_newest_when_the_file_is_larger_than_the_ring);
   return UNITY_END();
 }

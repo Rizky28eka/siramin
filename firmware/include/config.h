@@ -24,4 +24,11 @@
 
 #define FLOW_PULSES_PER_LITRE 450.0f // YF-S201 class sensor; verify against a measured litre
 
+// Readings kept while the network is down (RAM ring, mirrored to flash only during an outage).
+// 1440 readings = one day at the default 60 s interval; the oldest are dropped first.
+#define BUFFER_CAPACITY 1440
+#define JOURNAL_PATH "/readings.bin"
+#define REPLAY_BATCH 5               // buffered readings sent per pass of loop()
+#define REPLAY_MIN_GAP_MS 50         // pause between replay batches so the broker is not flooded
+
 #define MIN_VALID_UNIX_TS 1700000000UL  // clock counts as synchronised after this

@@ -14,13 +14,15 @@ static bool inRange(float v, float lo, float hi) {
   return !isnan(v) && v >= lo && v <= hi;  // NaN fails; inf is out of range
 }
 
+bool sampleValuesValid(const ReadingSample& s) {
+  return inRange(s.moisturePct, 0, 100) && inRange(s.tempC, -20, 80) &&
+         inRange(s.humidityPct, 0, 100) && inRange(s.flowLpm, 0, 100);
+}
+
 size_t buildReadingJson(const ReadingSample& s, char* out, size_t cap) {
   if (cap == 0) return 0;
   out[0] = '\0';
-  if (s.ts == 0 || !inRange(s.moisturePct, 0, 100) || !inRange(s.tempC, -20, 80) ||
-      !inRange(s.humidityPct, 0, 100) || !inRange(s.flowLpm, 0, 100)) {
-    return 0;
-  }
+  if (s.ts == 0 || !sampleValuesValid(s)) return 0;
   int n = snprintf(out, cap,
                    "{\"seq\":%lu,\"ts\":%lu,\"moisturePct\":%.2f,\"tempC\":%.2f,"
                    "\"humidityPct\":%.2f,\"flowLpm\":%.2f,\"tankEmpty\":%s}",
