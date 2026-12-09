@@ -9,13 +9,19 @@ const SQL = `
     FROM reading WHERE zone_id = $1 AND ts >= date_trunc('day', now())
   )
   SELECT coalesce(sum(flow_lpm * least(coalesce(dt, 0), 300) / 60.0), 0) AS used,
-         (SELECT daily_cap_l FROM zone WHERE id = $1) AS cap
+         (SELECT daily_cap_l FROM zone WHERE id = $1) AS cap,
+         (SELECT enabled FROM zone WHERE id = $1) AS enabled
   FROM r`;
 
 export function pgWaterGuard(pool: Pool): WaterGuard {
   return async (zoneId) => {
-    const { rows } = await pool.query<{ used: number | string; cap: number | string | null }>(SQL, [zoneId]);
+    const { rows } = await pool.query<{ used: number | string; cap: number | string | null; enabled: boolean | null }>(SQL, [zoneId]);
     const row = rows[0];
-    return { usedL: Number(row?.used ?? 0), capL: row?.cap == null ? null : Number(row.cap) };
+    // An unknown zone is not in service: fail closed.
+    return {
+      usedL: Number(row?.used ?? 0),
+      capL: row?.cap == null ? null : Number(row.cap),
+      enabled: row?.enabled ?? false,
+    };
   };
 }

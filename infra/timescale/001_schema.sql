@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS zone (
   off_above   REAL NOT NULL DEFAULT 45,
   max_run_s   INTEGER NOT NULL DEFAULT 600,
   daily_cap_l REAL CHECK (daily_cap_l IS NULL OR daily_cap_l > 0), -- NULL = no daily water cap
+  enabled     BOOLEAN NOT NULL DEFAULT true, -- false = switched off for maintenance; no new 'on' commands
   CHECK (on_below < off_above)
 );
 

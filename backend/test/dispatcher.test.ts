@@ -98,7 +98,7 @@ describe('CommandDispatcher', () => {
   });
 
   it('refuses "on" when the daily water cap is reached, but never blocks "off"', async () => {
-    const r = rig(async () => ({ usedL: 120, capL: 100 }));
+    const r = rig(async () => ({ usedL: 120, capL: 100, enabled: true }));
     const res = await r.dispatcher.request(on, 'owner');
     expect(res).toMatchObject({ ok: false });
     expect(r.published).toHaveLength(0);
@@ -108,8 +108,8 @@ describe('CommandDispatcher', () => {
   });
 
   it('allows "on" when there is no cap or the cap is not reached', async () => {
-    expect((await rig(async () => ({ usedL: 10, capL: null })).dispatcher.request(on, 'o')).ok).toBe(true);
-    expect((await rig(async () => ({ usedL: 99, capL: 100 })).dispatcher.request(on, 'o')).ok).toBe(true);
+    expect((await rig(async () => ({ usedL: 10, capL: null, enabled: true })).dispatcher.request(on, 'o')).ok).toBe(true);
+    expect((await rig(async () => ({ usedL: 99, capL: 100, enabled: true })).dispatcher.request(on, 'o')).ok).toBe(true);
   });
 
   it('refuses "on" if the water guard itself fails (fail closed)', async () => {
@@ -121,11 +121,26 @@ describe('CommandDispatcher', () => {
 
 describe('clearing a fault through the dispatcher', () => {
   it('publishes the command, audits who asked, and is never blocked by the water cap', async () => {
-    const r = rig(async () => ({ usedL: 999, capL: 1 }));
+    const r = rig(async () => ({ usedL: 999, capL: 1, enabled: true }));
     const res = await r.dispatcher.request({ deviceId: 'node-1', zoneId: 1, action: 'clear-fault' }, 'owner:budi');
     expect(res.ok).toBe(true);
     expect(JSON.parse(r.published[0]!.payload)).toEqual({ id: 500, action: 'clear-fault' });
     expect(r.audit[0]).toMatchObject({ actor: 'owner:budi', action: 'pump.command.request', detail: { action: 'clear-fault' } });
+  });
+});
+
+describe('zone maintenance state', () => {
+  it('refuses "on" for a zone that is switched off for maintenance, but allows "off"', async () => {
+    const r = rig(async () => ({ usedL: 0, capL: null, enabled: false }));
+    const res = await r.dispatcher.request(on, 'owner');
+    expect(res).toMatchObject({ ok: false });
+    expect(res.ok ? '' : res.error).toContain('maintenance');
+    expect(r.published).toHaveLength(0);
+    expect(r.audit.at(-1)).toMatchObject({ action: 'pump.command.refused' });
+    expect((await r.dispatcher.request({ deviceId: 'node-1', zoneId: 1, action: 'off' }, 'owner')).ok).toBe(true);
+  });
+  it('a zone that is enabled behaves as before', async () => {
+    expect((await rig(async () => ({ usedL: 0, capL: null, enabled: true })).dispatcher.request(on, 'owner')).ok).toBe(true);
   });
 });
 

@@ -3,7 +3,7 @@ import { findOfflineDevices } from '../domain/alerts.js';
 import type { ZoneStatus } from './commands.js';
 
 const ZONES_SQL = `
-  SELECT z.id, z.name, z.device_id,
+  SELECT z.id, z.name, z.device_id, z.enabled,
          r.moisture_pct, r.temp_c, r.humidity_pct, r.flow_lpm,
          extract(epoch FROM r.ts) * 1000 AS ts_ms, p.kind
   FROM zone z
@@ -18,6 +18,7 @@ interface ZoneRow {
   id: number;
   name: string;
   device_id: string;
+  enabled: boolean;
   moisture_pct: number | null;
   temp_c: number | null;
   humidity_pct: number | null;
@@ -42,6 +43,7 @@ export function pgZones(pool: Pool): () => Promise<ZoneStatus[]> {
       lastReadingAt: r.ts_ms === null ? undefined : Number(r.ts_ms),
       // Derived from the last pump event, so it is only as fresh as the events that arrived.
       pump: r.kind ? PUMP[r.kind] : undefined,
+      enabled: r.enabled,
     }));
   };
 }

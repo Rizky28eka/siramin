@@ -5,8 +5,8 @@ export interface AuditSink {
   add(actor: string, action: string, detail: unknown): Promise<void>;
 }
 
-// Water already used today in a zone and its daily cap (null = no cap).
-export type WaterGuard = (zoneId: number) => Promise<{ usedL: number; capL: number | null }>;
+// Water already used today in a zone, its daily cap (null = no cap), and whether it is in service.
+export type WaterGuard = (zoneId: number) => Promise<{ usedL: number; capL: number | null; enabled: boolean }>;
 
 export interface DispatcherDeps {
   tracker: CommandTracker;
@@ -28,7 +28,12 @@ export class CommandDispatcher {
   async request(input: CreateInput, actor: string): Promise<RequestResult> {
     if (input.action === 'on' && this.d.waterGuard) {
       try {
-        const { usedL, capL } = await this.d.waterGuard(input.zoneId);
+        const { usedL, capL, enabled } = await this.d.waterGuard(input.zoneId);
+        if (!enabled) {
+          const error = 'zone is switched off for maintenance';
+          await this.safeAudit(actor, 'pump.command.refused', { ...input, error });
+          return { ok: false, error };
+        }
         if (capL !== null && usedL >= capL) {
           const error = `daily water cap reached (${usedL.toFixed(1)} of ${capL} L)`;
           await this.safeAudit(actor, 'pump.command.refused', { ...input, error });

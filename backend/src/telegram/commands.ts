@@ -10,6 +10,7 @@ export interface ZoneStatus {
   flowLpm?: number | undefined;
   lastReadingAt?: number | undefined; // ms
   pump?: 'idle' | 'running' | 'fault' | undefined; // from the last pump event
+  enabled?: boolean | undefined;
 }
 
 export interface PumpRequest {
@@ -66,7 +67,7 @@ async function zones(d: BotDeps): Promise<string> {
   if (zs.length === 0) return 'Belum ada zona.';
   return zs
     .map((z) => {
-      const pump = z.pump ? `, pompa ${z.pump === 'running' ? 'menyala' : z.pump === 'fault' ? 'FAULT' : 'mati'}` : '';
+      const pump = (z.pump ? `, pompa ${z.pump === 'running' ? 'menyala' : z.pump === 'fault' ? 'FAULT' : 'mati'}` : '') + (z.enabled === false ? ' (perawatan)' : '');
       if (z.lastReadingAt === undefined) return `${z.id}. ${z.name}: belum ada data${pump}`;
       const v = [
         z.moisturePct !== undefined ? `tanah ${z.moisturePct}%` : null,

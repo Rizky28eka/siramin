@@ -402,4 +402,19 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
       expect(second.sent.some((t) => t.includes('seq 3-3'))).toBe(false);
     });
   });
+
+  it('a zone switched off for maintenance refuses "on" from real data, and shows as such in /zones', async () => {
+    const { dispatcher } = await wire();
+    await pool.query("UPDATE zone SET enabled = false WHERE id = 2");
+    try {
+      const res = await dispatcher.request({ deviceId: 'node-1', zoneId: 2, action: 'on', durationS: 60 }, 'operator:ani');
+      expect(res).toMatchObject({ ok: false });
+      const off = await dispatcher.request({ deviceId: 'node-1', zoneId: 2, action: 'off' }, 'operator:ani');
+      expect(off.ok).toBe(true);
+      const zs = await pgZones(pool)();
+      expect(zs.find((z) => z.id === 2)).toMatchObject({ enabled: false });
+    } finally {
+      await pool.query("UPDATE zone SET enabled = true WHERE id = 2");
+    }
+  });
 });
