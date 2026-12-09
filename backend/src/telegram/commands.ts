@@ -28,9 +28,12 @@ export interface BotDeps {
   activeAlerts: () => { text: string }[];
   offlineDevices: () => Promise<string[]>;
   requestPump: (input: PumpRequest, actor: string) => Promise<{ ok: true; id: number } | { ok: false; error: string }>;
+  // operators only: acknowledge an open alert, and clear a latched fault once its cause is gone
+  ackAlert?: (id: number, by: string) => boolean;
+  clearFault?: (zoneId: number, by: string) => Promise<{ ok: true; id: number } | { ok: false; error: string }>;
 }
 
-const HELP = 'Perintah: /status, /zones, /pump <zona> <menit>';
+const HELP = 'Perintah: /status, /zones, /pump <zona> <menit>, /ack <peringatan>, /clearfault <zona>';
 const PUMP_USAGE = 'Pemakaian: /pump <zona> <menit>, contoh: /pump 1 3';
 
 export async function handleBotCommand(chatId: string, text: string, d: BotDeps): Promise<string | null> {
@@ -48,6 +51,10 @@ export async function handleBotCommand(chatId: string, text: string, d: BotDeps)
       return zones(d);
     case '/pump':
       return pump(chatId, isOperator, args, d);
+    case '/ack':
+      return ack(chatId, isOperator, args, d);
+    case '/clearfault':
+      return clearFault(chatId, isOperator, args, d);
     default:
       return HELP;
   }
@@ -93,4 +100,21 @@ async function pump(chatId: string, isOperator: boolean, args: string[], d: BotD
   const res = await d.requestPump({ deviceId: zone.deviceId, zoneId, action: 'on', durationS: minutes * 60 }, `telegram:${chatId}`);
   if (!res.ok) return `Ditolak: ${res.error}`;
   return `Perintah ${res.id} dikirim: pompa zona ${zoneId} (${zone.name}) selama ${minutes} menit. Menunggu konfirmasi dari node; cek /zones.`;
+}
+
+async function ack(chatId: string, isOperator: boolean, args: string[], d: BotDeps): Promise<string> {
+  if (!isOperator) return 'Perintah /ack hanya untuk operator.';
+  if (args.length !== 1 || !/^\d+$/.test(args[0]!) || !d.ackAlert) return 'Pemakaian: /ack <nomor peringatan>';
+  return d.ackAlert(Number(args[0]), `telegram:${chatId}`)
+    ? `Peringatan ${args[0]} diakui.`
+    : `Peringatan ${args[0]} tidak ditemukan atau sudah selesai.`;
+}
+
+async function clearFault(chatId: string, isOperator: boolean, args: string[], d: BotDeps): Promise<string> {
+  if (!isOperator) return 'Perintah /clearfault hanya untuk operator.';
+  if (args.length !== 1 || !/^\d+$/.test(args[0]!) || !d.clearFault) return 'Pemakaian: /clearfault <zona>';
+  const res = await d.clearFault(Number(args[0]), `telegram:${chatId}`);
+  return res.ok
+    ? `Perintah ${res.id} dikirim: fault zona ${args[0]} dibersihkan bila penyebabnya sudah hilang. Cek /zones.`
+    : `Ditolak: ${res.error}`;
 }

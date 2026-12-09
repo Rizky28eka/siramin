@@ -3,7 +3,7 @@ import { parseChatIds } from '../config.js';
 import { handleBotCommand, type BotDeps } from './commands.js';
 import { HttpTelegramClient, TelegramBot, TelegramNotifier } from './bot.js';
 
-export type TelegramDeps = Pick<BotDeps, 'zones' | 'activeAlerts' | 'offlineDevices' | 'requestPump'> & {
+export type TelegramDeps = Pick<BotDeps, 'zones' | 'activeAlerts' | 'offlineDevices' | 'requestPump' | 'ackAlert' | 'clearFault'> & {
   onError: (err: unknown) => void;
 };
 

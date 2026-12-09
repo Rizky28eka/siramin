@@ -76,6 +76,11 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
       const r = await dispatcher.request(input, actor);
       return r.ok ? { ok: true, id: r.command.id } : { ok: false, error: r.error };
     },
+    ackAlert: (id, by) => alerts.acknowledge(id, by) !== null,
+    clearFault: async (zoneId, by) => {
+      const r = await commandPort(pool, dispatcher)(zoneId, { action: 'clear-fault' }, by);
+      return r.ok ? { ok: true, id: r.id } : { ok: false, error: r.error };
+    },
     onError: warn,
   });
   notifier = telegram?.notifier ?? null;
