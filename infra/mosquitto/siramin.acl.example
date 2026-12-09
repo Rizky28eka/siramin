@@ -1,0 +1,9 @@
+# One user per device: it may publish only under its own topic and read its own commands.
+# Replace "node01" per device. The backend user may read all and write commands.
+user backend
+topic read siramin/#
+topic write siramin/+/cmd/#
+
+pattern write siramin/%u/zone/+/reading
+pattern write siramin/%u/status
+pattern read siramin/%u/cmd/#
