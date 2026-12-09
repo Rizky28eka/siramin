@@ -64,8 +64,9 @@ Docker menulis aturan iptables sendiri, dan port yang dipublikasikan kontainer (
 
 ## Backend Siramin (kontainer `siramin-backend`)
 
-Dijalankan di VPS dari kode commit (`git archive HEAD backend`), di-build di server dengan
-Dockerfile di `/opt/siramin-backend/build/backend/`. Tidak ada secret di image.
+Dijalankan di VPS dari **clone repo GitHub** (`/opt/siramin-backend/src`, branch `main`), di-build di
+server. Dockerfile ada di `docker-compose.yml` (`dockerfile_inline`), jadi repo tetap bersih dari Docker.
+Tidak ada secret di image.
 
 - Konfigurasi dan kredensial: `/opt/siramin-backend/backend.env` (mode 600). Berisi
   `DATABASE_URL` (ke `siramin-timescale` di jaringan Docker internal), `MQTT_URL`
@@ -74,11 +75,12 @@ Dockerfile di `/opt/siramin-backend/build/backend/`. Tidak ada secret di image.
 - Port: `127.0.0.1:3410 -> 3000`. Port 3000 di localhost sudah dipakai aplikasi lain di server,
   jadi tidak dipakai. API **tidak** dipublikasikan ke internet.
 - Jaringan: terhubung ke `siramin-timescale_default` dan `siramin-mosquitto_default` (external).
-- Status: `healthy`. `GET /api/zones` tanpa token mengembalikan 401.
+- Status: `healthy`. `GET /api/zones` tanpa token mengembalikan 401. Revisi yang berjalan: `15eeaa4` (lihat `git -C /opt/siramin-backend/src log -1`).
 - Verifikasi: node yang menerbitkan dari luar lewat domain publik tersimpan di database; uji
   yang diterbitkan kemudian dihapus.
-- Update: buat arsip baru dari commit yang diinginkan, ekstrak ke `build/`, lalu
-  `docker compose build && docker compose up -d`.
+- Update: `git -C /opt/siramin-backend/src pull --ff-only origin main`, lalu
+  `cd /opt/siramin-backend && docker compose build siramin-backend && docker compose up -d siramin-backend`.
+  Cek `curl http://127.0.0.1:3410/healthz` dan `docker ps` setelahnya.
 - Rollback: `docker compose down` di `/opt/siramin-backend` (tidak menghapus data database).
 
 ## Catatan operasional yang perlu dicek pemilik
@@ -86,3 +88,9 @@ Dockerfile di `/opt/siramin-backend/build/backend/`. Tidak ada secret di image.
   terakhirnya 12:56:49 UTC, sekitar 2 menit setelah reload nginx 12:54:58 UTC. Penyebab belum
   diketahui; kontainer itu tidak disentuh. Perlu diperiksa pemilik project bengkelpro.
 - Belum ada akun broker untuk perangkat nyata, dan belum ada baris `device`/`zone` untuk node produksi.
+
+## Verifikasi akses dari domain (dilakukan setelah push ke `main`)
+- Repo `Rizky28eka/siramin`, branch `main` di GitHub: CI hijau (backend dan firmware-native).
+- `siramin.hellobolo.id:8883`: TLS terverifikasi (Let's Encrypt). Node publish berhasil, password salah ditolak.
+- Dari server, alamat publik untuk 1883, 3000, 3410, dan 5433 ditolak (tertutup).
+- Catatan: uji port dari jaringan lokal tidak bisa dipakai sebagai bukti, karena jaringan itu menerima koneksi ke port mana pun. Bukti yang dipakai adalah uji dari dalam server dan handshake TLS.
