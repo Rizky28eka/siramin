@@ -1,4 +1,5 @@
 import type { AlertAction } from '../alerts/rules.js';
+import type { GapTracker } from '../gaps/tracker.js';
 import { actionsFromAck, actionsFromPumpEvent, actionsFromReading } from '../alerts/rules.js';
 import type { CommandDispatcher } from '../commands/dispatcher.js';
 import { ackSchema, eventSchema } from '../domain/command.js';
@@ -19,6 +20,7 @@ export interface RouterDeps {
   now: () => number; // ms
   // Optional: turn what arrives into alerts. A failure here never fails the ingest.
   alerts?: { apply(actions: AlertAction[]): Promise<void> };
+  gaps?: Pick<GapTracker, 'observe'>;
   criticalMoisturePct?: number;
 }
 
@@ -41,11 +43,18 @@ export async function routeMessage(topic: string, payload: Buffer | string, d: R
   if (!t) return 'bad-topic';
   if (t.kind === 'reading') {
     const result = await handleReadingMessage(topic, payload, d.readings);
-    if (result === 'stored' && d.alerts) {
-      const r = parseReading(JSON.parse(payload.toString()));
-      if (r && Math.abs(d.now() - r.ts * 1000) <= FRESH_MS) {
-        await applyAlerts(d, actionsFromReading(t.deviceId, t.zoneId, r, { criticalMoisturePct: d.criticalMoisturePct ?? 15 }));
+    if (result !== 'stored' && result !== 'duplicate') return result;
+    const r = parseReading(JSON.parse(payload.toString()));
+    if (!r) return result;
+    if (d.gaps) {
+      try {
+        await d.gaps.observe(t.deviceId, t.zoneId, r.seq, r.ts);
+      } catch {
+        // gap tracking is best effort; the reading is already stored
       }
+    }
+    if (result === 'stored' && d.alerts && Math.abs(d.now() - r.ts * 1000) <= FRESH_MS) {
+      await applyAlerts(d, actionsFromReading(t.deviceId, t.zoneId, r, { criticalMoisturePct: d.criticalMoisturePct ?? 15 }));
     }
     return result;
   }

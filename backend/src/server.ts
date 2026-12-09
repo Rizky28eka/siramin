@@ -4,6 +4,7 @@ import { PgAlertStore } from './alerts/pg-store.js';
 import { actionForExpiredCommand } from './alerts/rules.js';
 import { AlertService, type Notifier } from './alerts/service.js';
 import { sweepOffline } from './alerts/sweep.js';
+import { GapTracker, PgGapStore } from './gaps/tracker.js';
 import { CommandDispatcher } from './commands/dispatcher.js';
 import { pgWaterGuard } from './commands/water.js';
 import { alertConfigFrom, loadConfig } from './config.js';
@@ -32,6 +33,13 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     onError: warn,
   });
   await alerts.init(); // reload alerts that were still active before a restart
+  // Missing readings are announced here, on the same notifier as the alerts (wired up below).
+  const gaps = new GapTracker({
+    store: new PgGapStore(pool),
+    notifier: { notify: async (text) => (notifier ? notifier.notify(text) : 0) },
+    onError: warn,
+  });
+  await gaps.init();
   const tracker = new CommandTracker({
     ackTimeoutMs: 10_000,
     maxAttempts: 3,
@@ -67,7 +75,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     username: cfg.MQTT_USERNAME,
     password: cfg.MQTT_PASSWORD,
     onMessage: async (topic, payload) => {
-      const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, criticalMoisturePct: cfg.CRITICAL_MOISTURE_PCT });
+      const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, gaps, criticalMoisturePct: cfg.CRITICAL_MOISTURE_PCT });
       if (result !== 'stored' && result !== 'duplicate' && result !== 'event-stored' && result !== 'ack-applied') {
         console.warn(`ingest ${result}: ${topic}`);
       }

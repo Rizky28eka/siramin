@@ -4,6 +4,7 @@ import { Aedes } from 'aedes';
 import mqtt, { type MqttClient } from 'mqtt';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { GapTracker, PgGapStore } from '../src/gaps/tracker.js';
 import { PgAlertStore } from '../src/alerts/pg-store.js';
 import { actionForExpiredCommand } from '../src/alerts/rules.js';
 import { AlertService } from '../src/alerts/service.js';
@@ -326,5 +327,79 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     const audit = await pool.query("SELECT actor, action FROM audit_log WHERE detail->>'action' = 'clear-fault' ORDER BY id");
     expect(audit.rows).toEqual([{ actor: 'owner:budi', action: 'pump.command.request' }]);
     expect(sent.some((t) => t.includes('SELESAI'))).toBe(true);
+  });
+
+  // Gap tests publish straight through the router (same code path as MQTT) to keep them fast.
+  describe('sequence gaps', () => {
+    const readingAt = (seq: number, ts: number, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ seq, ts, moisturePct: 40, tempC: 25, humidityPct: 60, flowLpm: 0, tankEmpty: false, ...extra });
+    const rowsOf = async (device: string) =>
+      (await pool.query('SELECT from_seq, to_seq FROM reading_gap WHERE device_id = $1 ORDER BY from_seq', [device])).rows.map((r) => [Number(r.from_seq), Number(r.to_seq)]);
+
+    function gapRig() {
+      const sent: string[] = [];
+      const gaps = new GapTracker({ store: new PgGapStore(pool), notifier: { notify: async (t) => (sent.push(t), 1) }, onError: (e) => { throw e; } });
+      const readings = new PgReadingStore(pool);
+      const dispatcher = new CommandDispatcher({
+        tracker: new CommandTracker({ ackTimeoutMs: 10_000, maxAttempts: 3, maxDurationS: 300, firstId: 1 }),
+        publish: async () => undefined, audit: new PgPumpLog(pool), now: () => Date.now(), onAlert: () => undefined,
+      });
+      const deps: RouterDeps = { readings, pumpLog: new PgPumpLog(pool), dispatcher, now: () => Date.now(), gaps };
+      const send = (device: string, seq: number, ts: number, extra?: Record<string, unknown>) =>
+        routeMessage(`siramin/${device}/zone/1/reading`, readingAt(seq, ts, extra), deps);
+      return { gaps, sent, send };
+    }
+
+    it('records a missing range once, announces it once, and a late buffered reading fills it', async () => {
+      const T = Math.floor(Date.now() / 1000) - 1000;
+      const r = gapRig();
+      await r.send('node-gap', 1, T + 1);
+      await r.send('node-gap', 2, T + 2);
+      await r.send('node-gap', 5, T + 5); // 3 and 4 missing
+      await r.gaps.flush();
+      expect(await rowsOf('node-gap')).toEqual([[3, 4]]);
+      expect(r.sent).toHaveLength(1);
+      expect(r.sent[0]).toContain('seq 3-4');
+
+      await r.send('node-gap', 3, T + 3); // late, from the buffer: shrinks the gap
+      await r.gaps.flush();
+      expect(await rowsOf('node-gap')).toEqual([[4, 4]]);
+      await r.send('node-gap', 4, T + 4); // last one: the gap is gone
+      await r.gaps.flush();
+      expect(await rowsOf('node-gap')).toEqual([]);
+      expect(r.sent).toHaveLength(1); // filling is not announced
+    });
+
+    it('a node restart (counter back to 0, later time) is not reported as a gap', async () => {
+      const T = Math.floor(Date.now() / 1000) - 1000;
+      const r = gapRig();
+      await r.send('node-reset', 40, T + 1);
+      await r.send('node-reset', 41, T + 2);
+      await r.send('node-reset', 0, T + 100); // restarted with an empty buffer
+      await r.send('node-reset', 1, T + 160);
+      await r.gaps.flush();
+      expect(await rowsOf('node-reset')).toEqual([]);
+      expect(r.sent).toHaveLength(0);
+    });
+
+    it('after a restart the baseline comes from the database, so old gaps are not reported again', async () => {
+      const T = Math.floor(Date.now() / 1000) - 1000;
+      const first = gapRig();
+      await first.send('node-seed', 1, T + 1);
+      await first.send('node-seed', 2, T + 2);
+      await first.send('node-seed', 4, T + 4); // gap at 3
+      await first.gaps.flush();
+      // a new server process
+      const second = gapRig();
+      await second.gaps.init();
+      // the very first reading after the restart jumps: only the stored baseline (4) can reveal 5-7
+      await second.send('node-seed', 8, T + 8);
+      await second.gaps.flush();
+      expect(await rowsOf('node-seed')).toEqual([[3, 3], [5, 7]]);
+      expect(second.sent).toHaveLength(1);
+      expect(second.sent[0]).toContain('seq 5-7');
+      // and the old gap at 3 is not announced again
+      expect(second.sent.some((t) => t.includes('seq 3-3'))).toBe(false);
+    });
   });
 });

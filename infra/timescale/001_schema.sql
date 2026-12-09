@@ -70,3 +70,16 @@ CREATE TABLE IF NOT EXISTS alert (
   held             BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS alert_active_idx ON alert (status) WHERE status <> 'resolved';
+
+-- Missing sequence numbers per device and zone, recorded when a later reading arrives first.
+-- A late buffered reading removes or shrinks the matching range.
+CREATE TABLE IF NOT EXISTS reading_gap (
+  id          BIGSERIAL PRIMARY KEY,
+  device_id   TEXT NOT NULL,
+  zone_id     INTEGER NOT NULL,
+  from_seq    BIGINT NOT NULL,
+  to_seq      BIGINT NOT NULL,
+  detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (from_seq <= to_seq)
+);
+CREATE INDEX IF NOT EXISTS reading_gap_key_idx ON reading_gap (device_id, zone_id, from_seq);
