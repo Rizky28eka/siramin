@@ -1,0 +1,56 @@
+import { writeFileSync } from 'node:fs';
+import type { Pool } from 'pg';
+import { daysBetween, summarizeWater, type WaterSummary } from '../domain/water.js';
+import { toCsv } from './csv.js';
+import { dailyLitres } from './water-sql.js';
+
+export interface WaterReport {
+  zoneName: string;
+  csv: string;
+  summary: WaterSummary;
+  summaryText: string;
+}
+
+function dayList(from: string, to: string): string[] {
+  const out: string[] = [];
+  const start = Date.parse(`${from}T00:00:00Z`);
+  for (let i = 0; i < daysBetween(from, to); i++) {
+    out.push(new Date(start + i * 86_400_000).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+// One row per local day. A day without readings has an empty litres cell and has_data = 0:
+// a missing day is never written as zero water used.
+export async function buildWaterReport(
+  pool: Pool,
+  p: { zoneId: number; from: string; to: string; offsetMin: number },
+): Promise<WaterReport> {
+  const z = await pool.query<{ name: string }>('SELECT name FROM zone WHERE id = $1', [p.zoneId]);
+  if (!z.rows[0]) throw new Error(`zone ${p.zoneId} does not exist`);
+  const zoneName = z.rows[0].name;
+  const daily = await dailyLitres(pool, p.zoneId, p.from, p.to, p.offsetMin);
+  const byDay = new Map(daily.map((d) => [d.day, d.litres]));
+  const rows = dayList(p.from, p.to).map((day) => {
+    const litres = byDay.get(day);
+    return [p.zoneId, zoneName, day, litres === undefined ? '' : Math.round(litres * 10) / 10, litres === undefined ? 0 : 1];
+  });
+  const summary = summarizeWater(daily, p.from, p.to);
+  const change = summary.changePct === null ? 'tidak dapat dihitung (periode pembanding kosong)' : `${summary.changePct > 0 ? '+' : ''}${summary.changePct} %`;
+  const summaryText =
+    `Zona ${p.zoneId} (${zoneName}), ${summary.from} s.d. ${summary.to}: ${summary.litres} L dalam ${summary.days} hari ` +
+    `(${summary.daysWithData} hari berdata).\n` +
+    `Periode pembanding ${summary.prevFrom} s.d. ${summary.prevTo}: ${summary.prevLitres} L. Perubahan: ${change}.\n` +
+    `Perkiraan dari debit; celah data lebih dari 5 menit dihitung 5 menit.`;
+  return {
+    zoneName,
+    csv: toCsv(['zone_id', 'zone_name', 'day', 'litres', 'has_data'], rows),
+    summary,
+    summaryText,
+  };
+}
+
+export function writeReportFile(path: string, csv: string): void {
+  // a UTF-8 byte-order mark makes spreadsheets read the file as UTF-8
+  writeFileSync(path, `\uFEFF${csv}`, 'utf8');
+}

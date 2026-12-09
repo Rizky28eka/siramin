@@ -12,7 +12,8 @@
     "start": "node dist/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "report": "node dist/cli/report.js"
   },
   "dependencies": {
     "fastify": "^5.12.8",

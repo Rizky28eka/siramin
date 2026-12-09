@@ -14,6 +14,8 @@ import { pgWaterGuard } from '../src/commands/water.js';
 import { CommandTracker } from '../src/domain/command-tracker.js';
 import { pgOfflineDevices, pgZones } from '../src/telegram/status.js';
 import { dailyLitres } from '../src/reports/water-sql.js';
+import { buildWaterReport, writeReportFile } from '../src/reports/water-report.js';
+import { readBack, tempDir } from './report.test.js';
 import { PgPumpLog } from '../src/ingest/pump-log.js';
 import { routeMessage, type RouterDeps } from '../src/ingest/router.js';
 import { PgReadingStore } from '../src/ingest/store.js';
@@ -448,5 +450,44 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     const reportToday = await dailyLitres(pool, 9, todayLocal, todayLocal, off);
     const used = await pgWaterGuard(pool, off)(9);
     expect(used.usedL).toBeCloseTo(reportToday[0]?.litres ?? 0, 6);
+  });
+
+  it('the water report has one row per day, leaves a day without readings empty, and writes a readable file', async () => {
+    // zone 10: readings on 2026-12-01 and 2026-12-03 (none on the 2nd), 10 readings each, flow 1 L/min, offset UTC+7
+    await pool.query("INSERT INTO zone (id, device_id, name) VALUES (10, 'node-1', 'Kebun, \"Utara\"') ON CONFLICT (id) DO NOTHING");
+    const off = 420;
+    for (const day of ['2026-12-01', '2026-12-03']) {
+      const start = Date.parse(`${day}T10:00:00Z`) - off * 60_000;
+      for (let g = 0; g < 10; g++) {
+        await pool.query(
+          "INSERT INTO reading (device_id, zone_id, ts, seq, flow_lpm) VALUES ('node-1', 10, to_timestamp($1), $2, 1)",
+          [(start + g * 60_000) / 1000, 200000 + g + (day === '2026-12-03' ? 100 : 0)],
+        );
+      }
+    }
+    const r = await buildWaterReport(pool, { zoneId: 10, from: '2026-12-01', to: '2026-12-03', offsetMin: off });
+    const lines = r.csv.split('\r\n').filter(Boolean);
+    expect(lines[0]).toBe('zone_id,zone_name,day,litres,has_data');
+    expect(lines[1]).toBe('10,"Kebun, ""Utara""",2026-12-01,9,1');
+    expect(lines[2]).toBe('10,"Kebun, ""Utara""",2026-12-02,,0');       // no readings: empty, not 0
+    expect(lines[3]).toBe('10,"Kebun, ""Utara""",2026-12-03,14,1');     // includes the outage rule (+5 L)
+    expect(r.summary).toMatchObject({ days: 3, daysWithData: 2, litres: 23 });
+    expect(r.summaryText).toContain('2 hari berdata');
+    expect(r.summaryText).toContain('dihitung 5 menit');
+
+    const { dir, cleanup } = tempDir();
+    try {
+      const file = `${dir}/laporan.csv`;
+      writeReportFile(file, r.csv);
+      const back = readBack(file);
+      expect(back.charCodeAt(0)).toBe(0xfeff);             // byte-order mark for spreadsheets
+      expect(back.slice(1)).toBe(r.csv);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('a report for a zone that does not exist fails clearly', async () => {
+    await expect(buildWaterReport(pool, { zoneId: 999, from: '2026-12-01', to: '2026-12-01', offsetMin: 0 })).rejects.toThrow(/does not exist/);
   });
 });
