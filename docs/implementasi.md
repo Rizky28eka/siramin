@@ -39,7 +39,19 @@ Celah yang ditemukan pada `PumpController` (Fase 0) terhadap README: pompa belum
 - [ ] 3.7 Uji bangku: pemulihan setelah offline, OTA gambar rusak dan rollback. Hanya pemilik dengan perangkat keras.
 ## Fase 4: banyak zona, analitik, laporan
 
+Catatan: backend sudah menerima banyak zona (tabel `zone`, topik per zona). Firmware saat ini satu zona per node (`ZONE_ID` pada kompilasi); banyak zona berarti banyak node. Itu keputusan pemilik (lihat Pertanyaan terbuka), jadi tugas Fase 4 tidak mengubah firmware.
+
+- [ ] 4.1 Backend: zona nonaktif untuk perawatan (`zone.enabled`). Perintah "on" ke zona nonaktif ditolak dan dicatat di audit; "off" tetap diizinkan; `/zones` menampilkan status. Selesai bila: tes Vitest dan tes integrasi lulus.
+- [ ] 4.2 Backend, analitik air per zona: liter per hari dari debit (celah di atas 5 menit dihitung 5 menit), dibandingkan dengan periode yang sama sebelumnya dalam persen. Logika pemilihan periode murni dan diuji; agregasi SQL diuji dengan PostgreSQL sementara. Selesai bila: tes lulus.
+- [ ] 4.3 Backend, laporan CSV per zona dan rentang tanggal lewat perintah CLI yang dijalankan operator di server (`npm run report`), karena API menunggu keputusan autentikasi (2.5). Escape CSV diuji. Selesai bila: tes lulus dan berkas CSV yang dihasilkan dibaca ulang.
+- [ ] 4.4 Backend, deteksi anomali murni: sensor macet (memakai `isStuck`), lonjakan atau penurunan mendadak di luar batas fisik per pembacaan, kelembapan tidak naik setelah penyiraman selesai (saluran tersumbat atau sensor di luar akar), dan aliran saat pompa mati (kebocoran). Setiap jenis menjadi peringatan non-kritis lewat mesin peringatan yang ada. Selesai bila: tes Vitest lulus untuk tiap aturan dan kasus tepi.
+- [ ] 4.5 Backend, perkiraan kebutuhan air sebagai saran saja: laju penurunan kelembapan saat kering dari regresi linear, dan perkiraan jam hingga ambang. Tidak pernah diterapkan otomatis. Selesai bila: tes lulus dan keluaran dengan jelas berlabel saran.
+- [ ] 4.6 Backend, retensi dan agregat harian: tabel `reading_daily` (diisi SQL) dan fungsi retensi yang menghapus data mentah lebih tua dari N hari. Diuji dengan PostgreSQL biasa. TimescaleDB continuous aggregate dan kebijakan retensi bawaan ditunda sampai Timescale bisa diuji (tidak terpasang di mesin ini). Selesai bila: tes integrasi lulus.
+- [ ] 4.7 Uji lapangan satu musim dengan pengukuran air nyata dibandingkan rutinitas lama. Hanya pemilik dengan perangkat dan waktu; belum ada hasil yang bisa dilaporkan.
+
 ## Pertanyaan terbuka
+
+- Banyak zona di satu instalasi: satu node per zona (sekarang, tanpa perubahan firmware), atau satu node melayani banyak zona (perlu firmware dengan beberapa pin dan pompa)? Keputusan pemilik.
 
 - Rentang kalibrasi sensor kelembapan tanah belum diukur; nilai bawaan hanya contoh.
 - Kunci penandatanganan firmware OTA: siapa yang menyimpan dan di mana (diputuskan pemilik).
