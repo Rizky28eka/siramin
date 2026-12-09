@@ -6,6 +6,8 @@
 #include "pump_controller.h"
 #include "pump_supervisor.h"
 #include "command_codec.h"
+#include "reading_ring.h"
+#include <deque>
 
 using namespace siramin;
 
@@ -337,6 +339,109 @@ void test_parse_clear_fault() {
   TEST_ASSERT_EQUAL((int)ParseResult::Invalid, (int)parse("{\"action\":\"clear-fault\"}", c));   // still needs an id
 }
 
+// ---- task 3.4: offline ring buffer ----
+
+static ReadingSample rs(uint32_t seq, uint32_t ts = 1700000000u) {
+  return ReadingSample{seq, ts, 40, 25, 60, 0, false};
+}
+
+void test_ring_is_first_in_first_out() {
+  BufferedReading store[4];
+  ReadingRing r(store, 4);
+  TEST_ASSERT_TRUE(r.empty());
+  TEST_ASSERT_NULL(r.oldest());
+  r.popOldest();                                   // popping an empty ring is harmless
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)r.size());
+  TEST_ASSERT_FALSE(r.push(rs(1), 10));
+  TEST_ASSERT_FALSE(r.push(rs(2), 20));
+  TEST_ASSERT_FALSE(r.push(rs(3), 30));
+  TEST_ASSERT_EQUAL_UINT32(3, (uint32_t)r.size());
+  TEST_ASSERT_EQUAL_UINT32(1, r.oldest()->sample.seq);
+  r.popOldest();
+  TEST_ASSERT_EQUAL_UINT32(2, r.oldest()->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(3, r.at(1)->sample.seq);
+  TEST_ASSERT_NULL(r.at(2));                       // beyond the end
+}
+
+void test_ring_drops_the_oldest_when_full_and_counts_the_loss() {
+  BufferedReading store[3];
+  ReadingRing r(store, 3);
+  TEST_ASSERT_FALSE(r.push(rs(1), 0));
+  TEST_ASSERT_FALSE(r.push(rs(2), 0));
+  TEST_ASSERT_FALSE(r.push(rs(3), 0));
+  TEST_ASSERT_TRUE(r.push(rs(4), 0));              // full: seq 1 is dropped
+  TEST_ASSERT_TRUE(r.push(rs(5), 0));              // and seq 2
+  TEST_ASSERT_EQUAL_UINT32(3, (uint32_t)r.size());
+  TEST_ASSERT_EQUAL_UINT32(3, r.oldest()->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(5, r.at(2)->sample.seq);
+  TEST_ASSERT_EQUAL_UINT32(2, r.lost());
+  TEST_ASSERT_EQUAL_UINT32(2, r.takeLost());       // report once...
+  TEST_ASSERT_EQUAL_UINT32(0, r.takeLost());       // ...then it starts again from zero
+  TEST_ASSERT_EQUAL_UINT32(2, r.lost());           // the lifetime total stays
+  r.push(rs(6), 0);
+  TEST_ASSERT_EQUAL_UINT32(1, r.takeLost());
+}
+
+void test_ring_with_no_storage_never_crashes() {
+  ReadingRing r(nullptr, 0);
+  TEST_ASSERT_TRUE(r.push(rs(1), 0));              // nowhere to keep it: counted as lost
+  TEST_ASSERT_TRUE(r.empty());
+  TEST_ASSERT_NULL(r.oldest());
+  TEST_ASSERT_EQUAL_UINT32(1, r.lost());
+}
+
+void test_ring_matches_a_reference_queue_over_many_wraparounds() {
+  BufferedReading store[5];
+  ReadingRing r(store, 5);
+  std::deque<uint32_t> ref;
+  uint32_t seed = 12345, seq = 0, lost = 0;
+  for (int i = 0; i < 5000; i++) {
+    seed = seed * 1664525u + 1013904223u;          // deterministic pseudo-random
+    if ((seed >> 16) % 3 != 0) {                    // push twice as often as pop
+      bool expectDrop = ref.size() == 5;
+      bool dropped = r.push(rs(++seq), seq);
+      TEST_ASSERT_EQUAL(expectDrop, dropped);
+      if (expectDrop) { ref.pop_front(); lost++; }
+      ref.push_back(seq);
+    } else if (!ref.empty()) {
+      TEST_ASSERT_EQUAL_UINT32(ref.front(), r.oldest()->sample.seq);
+      r.popOldest();
+      ref.pop_front();
+    }
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)ref.size(), (uint32_t)r.size());
+    TEST_ASSERT_EQUAL_UINT32(lost, r.lost());
+  }
+  for (size_t i = 0; i < ref.size(); i++) TEST_ASSERT_EQUAL_UINT32(ref[i], r.at(i)->sample.seq);
+}
+
+void test_ring_fixes_unsynchronised_timestamps_from_uptime() {
+  BufferedReading store[4];
+  ReadingRing r(store, 4);
+  r.push(rs(1, 0), 100);                           // taken at uptime 100 s, clock unknown
+  r.push(rs(2, 0), 160);                           // uptime 160 s
+  r.push(rs(3, 1700000500u), 220);                 // this one already had a real time
+  // the clock syncs at uptime 400 s, unix 1700001000
+  TEST_ASSERT_EQUAL_UINT32(2, (uint32_t)r.fixTimestamps(400, 1700001000u, 1700000000u));
+  TEST_ASSERT_EQUAL_UINT32(1700001000u - 300, r.at(0)->sample.ts);
+  TEST_ASSERT_EQUAL_UINT32(1700001000u - 240, r.at(1)->sample.ts);
+  TEST_ASSERT_EQUAL_UINT32(1700000500u, r.at(2)->sample.ts);        // untouched
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)r.fixTimestamps(500, 1700001100u, 1700000000u));  // nothing left to fix
+}
+
+void test_ring_does_not_invent_timestamps_without_a_valid_clock() {
+  BufferedReading store[2];
+  ReadingRing r(store, 2);
+  r.push(rs(1, 0), 100);
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)r.fixTimestamps(200, 5u, 1700000000u));   // clock still unsynchronised
+  TEST_ASSERT_EQUAL_UINT32(0, r.oldest()->sample.ts);
+  // a "now" earlier than the sample's own uptime cannot be turned into a time
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)r.fixTimestamps(50, 1700001000u, 1700000000u));
+  TEST_ASSERT_EQUAL_UINT32(0, r.oldest()->sample.ts);
+  // a result that would land before the minimum valid time is refused too
+  TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)r.fixTimestamps(100 + 5000, 1700000100u, 1700000000u));
+  TEST_ASSERT_EQUAL_UINT32(0, r.oldest()->sample.ts);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -370,5 +475,11 @@ int main(int, char**) {
   RUN_TEST(test_clear_fault_refused_while_sensor_is_still_invalid);
   RUN_TEST(test_clear_no_flow_is_the_operators_call_and_a_repeat_latches_again);
   RUN_TEST(test_parse_clear_fault);
+  RUN_TEST(test_ring_is_first_in_first_out);
+  RUN_TEST(test_ring_drops_the_oldest_when_full_and_counts_the_loss);
+  RUN_TEST(test_ring_with_no_storage_never_crashes);
+  RUN_TEST(test_ring_matches_a_reference_queue_over_many_wraparounds);
+  RUN_TEST(test_ring_fixes_unsynchronised_timestamps_from_uptime);
+  RUN_TEST(test_ring_does_not_invent_timestamps_without_a_valid_clock);
   return UNITY_END();
 }
