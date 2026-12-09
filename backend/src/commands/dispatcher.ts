@@ -1,6 +1,8 @@
 import { buildCommandMessage, type Ack } from '../domain/command.js';
 import type { CommandRecord, CommandTracker, CreateInput } from '../domain/command-tracker.js';
 
+export type { CreateInput };
+
 export interface AuditSink {
   add(actor: string, action: string, detail: unknown): Promise<void>;
 }

@@ -41,6 +41,13 @@ bool PumpController::update(const PumpInput& in, uint32_t nowMs) {
       return false;
     }
   }
+  // Server-decides mode: a run cannot continue without a sensor the server can trust, so a
+  // lost sensor stops the pump and latches a fault until the sensor reads again.
+  if (!cfg_.localAuto && !in.moistureValid && on_) {
+    fault_ = PumpFault::SensorInvalid;
+    stop(nowMs);
+    return false;
+  }
   if (!in.moistureValid && !in.manualOn) {
     // Without a trustworthy reading, never start; a running pump stops.
     if (on_) fault_ = PumpFault::SensorInvalid;
@@ -48,13 +55,19 @@ bool PumpController::update(const PumpInput& in, uint32_t nowMs) {
     return false;
   }
 
-  bool wantOn = on_;
-  if (in.manualOn) {
-    wantOn = true;
-  } else if (!on_ && in.moisturePct <= cfg_.onBelow) {
-    wantOn = true;
-  } else if (on_ && in.moisturePct >= cfg_.offAbove) {
-    wantOn = false;
+  bool wantOn;
+  if (!cfg_.localAuto) {
+    // the server decides: on exactly while a command is still in force; otherwise off, at once
+    wantOn = in.manualOn;
+  } else {
+    wantOn = on_;
+    if (in.manualOn) {
+      wantOn = true;
+    } else if (!on_ && in.moisturePct <= cfg_.onBelow) {
+      wantOn = true;
+    } else if (on_ && in.moisturePct >= cfg_.offAbove) {
+      wantOn = false;
+    }
   }
 
   uint32_t since = nowMs - changedAt_;

@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS zone (
   max_run_s   INTEGER NOT NULL DEFAULT 600,
   daily_cap_l REAL CHECK (daily_cap_l IS NULL OR daily_cap_l > 0), -- NULL = no daily water cap
   enabled     BOOLEAN NOT NULL DEFAULT true, -- false = switched off for maintenance; no new 'on' commands
+  mode        TEXT NOT NULL DEFAULT 'manual' CHECK (mode IN ('off','manual','auto')), -- auto = server decides
+  min_rest_s  INTEGER NOT NULL DEFAULT 600, -- DEMO default; calibrate per installation
   CHECK (on_below < off_above)
 );
 
@@ -82,6 +84,15 @@ CREATE TABLE IF NOT EXISTS reading_gap (
   to_seq      BIGINT NOT NULL,
   detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (from_seq <= to_seq)
+);
+-- Time schedules per zone (task 2.4b): due once per local day at at_local.
+CREATE TABLE IF NOT EXISTS schedule (
+  id          SERIAL PRIMARY KEY,
+  zone_id     INTEGER NOT NULL REFERENCES zone(id),
+  at_local    TIME NOT NULL,
+  duration_s  INTEGER NOT NULL CHECK (duration_s > 0),
+  only_if_dry BOOLEAN NOT NULL DEFAULT true,
+  enabled     BOOLEAN NOT NULL DEFAULT true
 );
 CREATE INDEX IF NOT EXISTS reading_gap_key_idx ON reading_gap (device_id, zone_id, from_seq);
 

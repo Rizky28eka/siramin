@@ -308,7 +308,9 @@ void test_clear_fault_refused_while_tank_is_still_empty() {
 void test_clear_fault_refused_while_sensor_is_still_invalid() {
   PumpSupervisor s{PumpConfig{}, 300000};
   s.update(sup(60, true, 0, false), 0);                                      // armed
-  TEST_ASSERT_TRUE(s.update(sup(20, true, 1.0f, false), 1000));              // dry soil: automatic run starts
+  TEST_ASSERT_FALSE(s.update(sup(20, true, 1.0f, false), 1000));             // dry soil alone does NOT start it (server decides)
+  TEST_ASSERT_TRUE(s.manualStart(120000, 1100));
+  TEST_ASSERT_TRUE(s.update(sup(20, true, 1.0f, false), 1200));              // a server command starts it
   s.update(sup(0, false, 1.0f, false), 2000);                                // sensor lost while running
   TEST_ASSERT_EQUAL((int)PumpFault::SensorInvalid, (int)s.fault());
   TEST_ASSERT_FALSE(s.running());
@@ -609,6 +611,39 @@ void test_journal_load_keeps_only_the_newest_when_the_file_is_larger_than_the_ri
   TEST_ASSERT_EQUAL_UINT32(7, smallRing.lost());
 }
 
+// ---- decision 1: the server decides, the node only obeys ----
+
+void test_supervisor_never_starts_from_moisture_alone() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);
+  for (uint32_t t = 1000; t <= 600000; t += 1000) {
+    TEST_ASSERT_FALSE(s.update(sup(5, true, 0, false), t));    // bone dry, still off
+  }
+  TEST_ASSERT_FALSE(s.running());
+}
+
+void test_standalone_controller_still_has_its_local_rule() {
+  PumpConfig cfg;                    // localAuto defaults to true for the pure controller
+  PumpController p{cfg};
+  p.update(PumpInput{60, true, 0, false, false}, 0);
+  TEST_ASSERT_TRUE(p.update(PumpInput{20, true, 1.0f, false, false}, 100000));
+}
+
+void test_command_expires_on_node_when_server_goes_silent() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  s.update(sup(60, true, 0, false), 0);
+  TEST_ASSERT_TRUE(s.manualStart(60000, 1000));                // 60 s command, then silence
+  TEST_ASSERT_TRUE(s.update(sup(60, true, 1.0f, false), 2000));
+  TEST_ASSERT_FALSE(s.update(sup(60, true, 1.0f, false), 61000)); // no more commands: stops at expiry
+  TEST_ASSERT_FALSE(s.running());
+}
+
+void test_no_command_means_no_run_after_reboot_even_if_moisture_is_low() {
+  PumpSupervisor s{PumpConfig{}, 300000};
+  TEST_ASSERT_FALSE(s.update(sup(5, true, 0, false), 0));
+  TEST_ASSERT_FALSE(s.update(sup(5, true, 0, false), 1000));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -642,6 +677,10 @@ int main(int, char**) {
   RUN_TEST(test_clear_fault_refused_while_sensor_is_still_invalid);
   RUN_TEST(test_clear_no_flow_is_the_operators_call_and_a_repeat_latches_again);
   RUN_TEST(test_parse_clear_fault);
+  RUN_TEST(test_supervisor_never_starts_from_moisture_alone);
+  RUN_TEST(test_standalone_controller_still_has_its_local_rule);
+  RUN_TEST(test_command_expires_on_node_when_server_goes_silent);
+  RUN_TEST(test_no_command_means_no_run_after_reboot_even_if_moisture_is_low);
   RUN_TEST(test_ring_is_first_in_first_out);
   RUN_TEST(test_ring_drops_the_oldest_when_full_and_counts_the_loss);
   RUN_TEST(test_ring_with_no_storage_never_crashes);

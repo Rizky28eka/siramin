@@ -5,6 +5,7 @@ import { actionForExpiredCommand } from './alerts/rules.js';
 import { AlertService, type Notifier } from './alerts/service.js';
 import { sweepOffline } from './alerts/sweep.js';
 import { GapTracker, PgGapStore } from './gaps/tracker.js';
+import { AutoIrrigation } from './auto/controller.js';
 import { runMaintenance } from './maintenance/retention.js';
 import { AnomalyDetector, DEFAULT_ANOMALY_CONFIG } from './domain/anomaly.js';
 import { restorePumpStates } from './anomaly/restore.js';
@@ -90,6 +91,14 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     await client.publishAsync(topic, payload, { qos: 1 });
   };
   setInterval(() => void dispatcher.tick(), 2000).unref();
+  // server-side automatic irrigation (zones in mode 'auto') and schedules; see auto/controller.ts
+  const auto = new AutoIrrigation({
+    pool, tracker, request: (i, a) => dispatcher.request(i, a), now: () => Date.now(), offsetMin: cfg.UTC_OFFSET_MIN,
+    freshMaxAgeMs: cfg.SAMPLE_INTERVAL_S * 3 * 1000, onError: warn,
+  });
+  await auto.init();
+  setInterval(() => void auto.tick().catch(warn), 5000).unref();
+  setInterval(() => void auto.tickSchedules().catch(warn), 30_000).unref();
   setInterval(() => void alerts.tick().catch(warn), 10_000).unref();
   // daily summaries, then raw-data retention (see maintenance/retention.ts)
   const maintain = () =>

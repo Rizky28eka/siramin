@@ -11,6 +11,9 @@ struct PumpConfig {
   uint32_t maxRunMs = 600000;     // hard cap per run
   uint32_t flowGraceMs = 15000;   // time allowed before flow must be seen
   float minFlowLpm = 0.2f;        // flow below this while running = no flow
+  // true: the controller may start the pump by itself from moisture (standalone use and the
+  // pure-logic tests). The supervisor sets it to false: the server decides, the node obeys.
+  bool localAuto = true;
 };
 
 enum class PumpFault : uint8_t { None = 0, MaxRun, NoFlow, EmptyTank, SensorInvalid };

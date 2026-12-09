@@ -37,7 +37,11 @@ enum class ClearResult : uint8_t { Cleared, NoFault, CauseActive };
 
 class PumpSupervisor {
  public:
-  PumpSupervisor(PumpConfig cfg, uint32_t maxManualMs) : pump_(cfg), manual_(maxManualMs) {}
+  static PumpConfig withServerDecides(PumpConfig c) { c.localAuto = false; return c; }
+  // The server is the decision maker: the node never starts the pump from its own moisture
+  // reading. It runs only a manual command that is still inside its duration, and stops on its
+  // own when that command expires, when contact is lost, or on any safety condition.
+  PumpSupervisor(PumpConfig cfg, uint32_t maxManualMs) : pump_(withServerDecides(cfg)), manual_(maxManualMs) {}
   bool manualStart(uint32_t durationMs, uint32_t nowMs) { return manual_.start(durationMs, nowMs); }
   void manualStop() { manual_.cancel(); }
   bool update(const SupervisorInput& in, uint32_t nowMs);
