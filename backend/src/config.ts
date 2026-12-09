@@ -8,6 +8,7 @@ const schema = z.object({
   MQTT_URL: z.string().optional(),
   MQTT_USERNAME: z.string().optional(),
   MQTT_PASSWORD: z.string().optional(),
+  MAX_MANUAL_S: z.coerce.number().int().min(1).max(3600).default(300), // cap for one manual run
   TELEGRAM_ENABLED: z.enum(['true', 'false']).default('false'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_IDS: z.string().optional(),

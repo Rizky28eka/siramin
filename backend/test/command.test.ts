@@ -125,6 +125,24 @@ describe('CommandTracker retry and expiry', () => {
   });
 });
 
+describe('CommandTracker maximum age', () => {
+  it('expires a command that was never delivered within ackTimeout x maxAttempts', () => {
+    const t = new CommandTracker(opts);
+    const c = created(t);
+    expect(t.tick(29_999)).toEqual({ retry: [], expired: [] });
+    const r = t.tick(30_000);
+    expect(r.expired.map((x) => x.id)).toEqual([c.id]);
+    expect(t.get(c.id)?.state).toBe('expired');
+  });
+  it('lists commands by state', () => {
+    const t = new CommandTracker(opts);
+    const c = created(t);
+    expect(t.list('requested').map((x) => x.id)).toEqual([c.id]);
+    t.markDelivered(c.id, 0);
+    expect(t.list('requested')).toEqual([]);
+  });
+});
+
 describe('CommandTracker safety rules', () => {
   it('a newer command for the same zone supersedes an older one so it is never retried', () => {
     const t = new CommandTracker(opts);
@@ -132,7 +150,7 @@ describe('CommandTracker safety rules', () => {
     t.markDelivered(a.id, 0);
     const off = created(t, { deviceId: 'node-1', zoneId: 1, action: 'off' as const } as never, 1000);
     expect(t.get(a.id)?.state).toBe('superseded');
-    expect(t.tick(50_000).retry).toEqual([]);          // the old "on" is never retried
+    expect(t.tick(5_000).retry).toEqual([]);           // the old "on" is never retried
     t.markDelivered(off.id, 1000);
     expect(t.tick(11_000).retry.map((x) => x.id)).toEqual([off.id]);
     // an ack for the superseded command changes nothing

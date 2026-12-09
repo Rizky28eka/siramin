@@ -78,6 +78,10 @@ export class CommandTracker {
     return this.commands.get(id);
   }
 
+  list(state: CommandState): CommandRecord[] {
+    return [...this.commands.values()].filter((c) => c.state === state);
+  }
+
   markDelivered(id: number, now: number): void {
     const c = this.commands.get(id);
     if (!c || c.state !== 'requested') return;
@@ -109,15 +113,22 @@ export class CommandTracker {
   tick(now: number): { retry: CommandRecord[]; expired: CommandRecord[] } {
     const retry: CommandRecord[] = [];
     const expired: CommandRecord[] = [];
+    // A command that has waited longer than every allowed attempt could take is dropped, not
+    // sent late: an "on" delivered an hour after it was asked for would water at the wrong time.
+    const maxAgeMs = this.opts.ackTimeoutMs * this.opts.maxAttempts;
     for (const c of this.commands.values()) {
-      if (c.state !== 'delivered' || c.deadline === undefined || now < c.deadline) continue;
-      if (c.attempts < this.opts.maxAttempts) {
-        c.state = 'requested';
-        c.deadline = undefined;
-        retry.push(c);
-      } else {
+      if (c.state === 'delivered' && c.deadline !== undefined && now >= c.deadline) {
+        if (c.attempts < this.opts.maxAttempts) {
+          c.state = 'requested';
+          c.deadline = undefined;
+          retry.push(c);
+        } else {
+          c.state = 'expired';
+          c.deadline = undefined;
+          expired.push(c);
+        }
+      } else if (c.state === 'requested' && now - c.createdAt >= maxAgeMs) {
         c.state = 'expired';
-        c.deadline = undefined;
         expired.push(c);
       }
     }

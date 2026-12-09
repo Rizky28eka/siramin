@@ -1,27 +1,28 @@
 import mqtt, { type MqttClient } from 'mqtt';
-import { handleReadingMessage, type IngestResult } from './handler.js';
-import type { ReadingStore } from './store.js';
 
-export const READING_FILTER = 'siramin/+/zone/+/reading';
+export const NODE_FILTERS = ['siramin/+/zone/+/reading', 'siramin/+/zone/+/ack', 'siramin/+/zone/+/event'];
 
 export interface SubscriberOptions {
   url: string;
   username?: string | undefined;
   password?: string | undefined;
-  store: ReadingStore;
-  onResult?: (topic: string, result: IngestResult) => void;
+  clientId?: string | undefined;
+  onMessage: (topic: string, payload: Buffer) => Promise<unknown> | unknown;
 }
 
 export function startSubscriber(opts: SubscriberOptions): MqttClient {
   const client = mqtt.connect(opts.url, {
     ...(opts.username ? { username: opts.username } : {}),
     ...(opts.password ? { password: opts.password } : {}),
+    // A fixed client id and a persistent session, so QoS 1 messages sent while the server
+    // restarts are delivered afterwards. Only one backend instance may use this id.
+    clientId: opts.clientId ?? 'siramin-backend',
+    clean: false,
     reconnectPeriod: 2000,
   });
-  // QoS 1 and a persistent session so readings sent while the server restarts are not lost.
-  client.on('connect', () => client.subscribe(READING_FILTER, { qos: 1 }));
+  client.on('connect', () => client.subscribe(NODE_FILTERS, { qos: 1 }));
   client.on('message', (topic, payload) => {
-    void handleReadingMessage(topic, payload, opts.store).then((r) => opts.onResult?.(topic, r));
+    void Promise.resolve(opts.onMessage(topic, payload)).catch(() => undefined);
   });
   return client;
 }
