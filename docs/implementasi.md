@@ -15,6 +15,15 @@ Acuan: `README.id.md`. Centang hanya setelah kriteria "Selesai bila" terbukti de
 - [x] Grafana: panel kelembapan, suhu, debit. Bukti: dasbor `infra/grafana/dashboards/siramin-field.json` dan berkas provisioning di-load Grafana 13.3.1 tanpa error; 9 kueri (variabel zona + semua panel) mengembalikan data lewat API kueri Grafana pada PostgreSQL biasa dengan data contoh. Belum diuji: `timescaledb: true`, tampilan di peramban, data perangkat nyata.
 
 ## Fase 2: kontrol pompa dengan aturan dan pengaman
+
+Celah yang ditemukan pada `PumpController` (Fase 0) terhadap README: pompa belum "mati sampai ada pembacaan valid pertama" setelah boot (perintah manual masih bisa menyalakannya tanpa sensor valid), dan perintah manual berdurasi/kedaluwarsa belum ada (kontroler menganggap pemanggil sudah memeriksanya).
+
+- [ ] 2.1 Firmware, logika murni: gerbang boot (pompa mati sampai ada pembacaan valid pertama, termasuk untuk perintah manual) dan `ManualCommand` (durasi wajib, dipotong oleh batas maksimum, kedaluwarsa di node, tahan limpahan `millis()`, dibatalkan saat fault). Selesai bila: tes host untuk tiap kasus lulus (`pio test -e native`).
+- [ ] 2.2 Firmware, integrasi: pengurai perintah `siramin/<id>/cmd/zone/<zona>/pump` (id, aksi, durasi) sebagai logika murni dengan tes, relay digerakkan lewat `PumpController`, kirim ack dan peristiwa pompa (tambah ACL tulis untuk node). Selesai bila: `pio run -e esp32s3` berhasil dan tes host lulus; uji bangku dengan relay nyata tetap diperlukan sebelum dicentang sebagai "terbukti".
+- [ ] 2.3 Backend: skema perintah dan ack (zod), mesin status perintah `requested → delivered → acknowledged | expired`, ulang terbatas lalu peringatan. Selesai bila: tes Vitest untuk tiap transisi dan batas ulang lulus.
+- [ ] 2.4 Backend: penulisan `pump_event` dan `audit_log` dari ack dan peristiwa node; jadwal dan batas air harian per zona. Selesai bila: tes integrasi dengan broker lokal dan PostgreSQL.
+- [ ] 2.5 Backend: perintah manual lewat API dengan pemeriksaan peran di server (owner, operator) dan batas durasi. Terhalang pertanyaan terbuka tentang cara autentikasi.
+- [ ] 2.6 Uji bangku keselamatan pompa dengan relay dan beban tiruan (tangki kosong, perintah macet, sensor debit dicabut, daya putus saat jalan). Hanya bisa dilakukan pemilik dengan perangkat keras.
 ## Fase 3: buffer offline, OTA, peringatan Telegram
 ## Fase 4: banyak zona, analitik, laporan
 
@@ -22,3 +31,5 @@ Acuan: `README.id.md`. Centang hanya setelah kriteria "Selesai bila" terbukti de
 
 - Rentang kalibrasi sensor kelembapan tanah belum diukur; nilai bawaan hanya contoh.
 - Kunci penandatanganan firmware OTA: siapa yang menyimpan dan di mana (diputuskan pemilik).
+- Siapa yang memutuskan penyiraman otomatis berdasarkan ambang: node (kontroler histeresis lokal, tetap menyiram saat jaringan putus) atau server (`decide` lalu perintah berdurasi)? README menyebut keduanya. Sementara kontroler node tetap memakai ambang lokal dari `config.h` sebagai pengaman; keputusan arsitektur ada pada pemilik.
+- Cara autentikasi API dasbor/operator (sesi, token, atau lewat Grafana/Telegram saja) belum ditetapkan; menghalangi tugas 2.5.
