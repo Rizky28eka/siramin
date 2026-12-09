@@ -17,6 +17,13 @@ export class PgReadingStore implements ReadingStore {
        ON CONFLICT DO NOTHING`,
       [deviceId, zoneId, r.ts, r.seq, r.moisturePct, r.tempC, r.humidityPct, r.flowLpm, r.tankEmpty],
     );
+    // Any valid reading proves the device is alive (also a replayed duplicate).
+    await this.pool.query(
+      `UPDATE device SET last_seen_at = now(),
+              state = CASE WHEN state IN ('registered','offline') THEN 'active' ELSE state END
+       WHERE id = $1 AND state <> 'deactivated'`,
+      [deviceId],
+    );
     return (res.rowCount ?? 0) > 0;
   }
 }

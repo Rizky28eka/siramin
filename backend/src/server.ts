@@ -3,11 +3,14 @@ import { buildApp } from './app.js';
 import { CommandDispatcher } from './commands/dispatcher.js';
 import { pgWaterGuard } from './commands/water.js';
 import { loadConfig } from './config.js';
+import { AlertEngine } from './domain/alerts.js';
 import { CommandTracker } from './domain/command-tracker.js';
 import { PgPumpLog } from './ingest/pump-log.js';
 import { routeMessage } from './ingest/router.js';
 import { PgReadingStore } from './ingest/store.js';
 import { startSubscriber } from './ingest/subscriber.js';
+import { createTelegram } from './telegram/index.js';
+import { pgOfflineDevices, pgZones } from './telegram/status.js';
 
 const cfg = loadConfig();
 const app = buildApp();
@@ -33,6 +36,20 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     waterGuard: pgWaterGuard(pool),
     onError: (err) => console.warn('dispatcher error:', err instanceof Error ? err.message : err),
   });
+  // Raising alerts from pump events and sweeps is task 3.3; the engine is created here so the
+  // bot can already list what is active.
+  const alerts = new AlertEngine({ repeatIntervalMs: 30 * 60_000, utcOffsetMin: 0, summaryHour: null });
+  const telegram = createTelegram(cfg, {
+    zones: pgZones(pool),
+    activeAlerts: () => alerts.active().map((a) => ({ text: `${a.key.type} ${a.key.deviceId}${a.key.zoneId === null ? '' : ` zona ${a.key.zoneId}`}: ${a.message}` })),
+    offlineDevices: pgOfflineDevices(pool, cfg.SAMPLE_INTERVAL_S * 1000, () => Date.now()),
+    requestPump: async (input, actor) => {
+      const r = await dispatcher.request(input, actor);
+      return r.ok ? { ok: true, id: r.command.id } : { ok: false, error: r.error };
+    },
+    onError: (err) => console.warn('telegram error:', err instanceof Error ? err.message : err),
+  });
+  telegram?.bot.start();
   const client = startSubscriber({
     url: cfg.MQTT_URL,
     username: cfg.MQTT_USERNAME,

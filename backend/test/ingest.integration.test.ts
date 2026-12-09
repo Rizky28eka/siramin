@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { CommandDispatcher } from '../src/commands/dispatcher.js';
 import { pgWaterGuard } from '../src/commands/water.js';
 import { CommandTracker } from '../src/domain/command-tracker.js';
+import { pgOfflineDevices, pgZones } from '../src/telegram/status.js';
 import { PgPumpLog } from '../src/ingest/pump-log.js';
 import { routeMessage, type RouterDeps } from '../src/ingest/router.js';
 import { PgReadingStore } from '../src/ingest/store.js';
@@ -133,6 +134,9 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     expect([...results].sort()).toEqual(['duplicate', 'invalid', 'stored']);
     const { rows } = await pool.query('SELECT device_id, zone_id, seq, moisture_pct FROM reading WHERE zone_id = 2');
     expect(rows).toEqual([{ device_id: 'node-1', zone_id: 2, seq: '7', moisture_pct: 41.5 }]);
+    // a reading proves the device is alive
+    const dev = await pool.query("SELECT state, last_seen_at IS NOT NULL AS seen FROM device WHERE id = 'node-1'");
+    expect(dev.rows).toEqual([{ state: 'active', seen: true }]);
   });
 
   it('writes a pump event published by a node into pump_event', async () => {
@@ -190,5 +194,17 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     expect(rows.length).toBeGreaterThanOrEqual(1);
     // a zone with no cap is never refused
     expect((await pgWaterGuard(pool)(2)).capL).toBeNull();
+  });
+
+  it('reports zone status and offline devices from the database for the Telegram bot', async () => {
+    await pool.query("INSERT INTO pump_event (zone_id, ts, kind, reason) VALUES (2, now() - interval '1 hour', 'start', 'rule'), (2, now() - interval '50 minutes', 'stop', 'rule')");
+    const zs = await pgZones(pool)();
+    const b = zs.find((z) => z.id === 2)!;
+    expect(b).toMatchObject({ name: 'Kebun B', deviceId: 'node-1', moisturePct: 41.5, pump: 'idle' });
+    expect(typeof b.lastReadingAt).toBe('number');
+    expect(zs.find((z) => z.id === 1)).toMatchObject({ flowLpm: 2 });
+    // node-1 was just seen; with a tiny interval and a clock 10 minutes ahead it counts as offline
+    expect(await pgOfflineDevices(pool, 60_000, () => Date.now())()).toEqual([]);
+    expect(await pgOfflineDevices(pool, 60_000, () => Date.now() + 10 * 60_000)()).toEqual(['node-1']);
   });
 });
