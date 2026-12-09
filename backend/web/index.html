@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Siramin: operator</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Siramin</h1>
+    <span id="who" class="muted"></span>
+    <button id="logout" class="ghost" hidden>Keluar</button>
+  </header>
+
+  <main>
+    <section id="login">
+      <h2>Masuk</h2>
+      <p class="muted">Masukkan token API. Token hanya disimpan selama tab ini terbuka.</p>
+      <form id="login-form">
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="sir_..." required>
+        <button type="submit">Masuk</button>
+      </form>
+      <p id="login-error" class="error" role="alert"></p>
+    </section>
+
+    <section id="app" hidden>
+      <p id="notice" class="notice" role="status" hidden></p>
+
+      <h2>Zona</h2>
+      <div id="zones" class="cards"></div>
+
+      <h2>Peringatan aktif</h2>
+      <div id="alerts"></div>
+
+      <h2>Perintah pompa</h2>
+      <div id="controls" class="panel">
+        <label>Zona
+          <select id="ctl-zone"></select>
+        </label>
+        <label>Menit
+          <input id="ctl-minutes" type="number" min="1" value="3">
+        </label>
+        <button id="ctl-on">Nyalakan</button>
+        <button id="ctl-off" class="ghost">Matikan</button>
+        <button id="ctl-clear" class="ghost">Bersihkan fault</button>
+        <p class="muted" id="ctl-hint"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

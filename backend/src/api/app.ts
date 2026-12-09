@@ -1,11 +1,25 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { can, isRole, type Permission, type Role } from './permissions.js';
 import { hashSecret, parseToken, secretsEqual } from './tokens.js';
 import { MAX_TOKEN_DAYS, DEFAULT_TOKEN_DAYS, type TokenStore } from './token-store.js';
 import type { FailureLimiter } from './limiter.js';
 
+export interface ZoneLive {
+  moisturePct: number | null;
+  tempC: number | null;
+  humidityPct: number | null;
+  flowLpm: number | null;
+  readingAtMs: number | null;
+  pump: 'running' | 'idle' | 'fault' | 'unknown';
+  fault: string | null;
+}
+
 export interface ZoneView {
+  live?: ZoneLive;
   id: number;
   name: string;
   deviceId: string;
@@ -63,6 +77,23 @@ export function buildApiApp(d: ApiDeps): FastifyInstance {
 
   app.get('/healthz', async () => ({ status: 'ok' }));
 
+  // Operator dashboard: plain files, served with a strict policy. The data behind it still needs a token.
+  const headers = {
+    'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'x-frame-options': 'DENY',
+  } as const;
+  const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
+  const files: Record<string, string> = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' };
+  const types: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8', 'style.css': 'text/css; charset=utf-8' };
+  for (const [url, file] of Object.entries(files)) {
+    app.get(url, async (_req, reply) => {
+      const body = await readFile(join(WEB, file), 'utf8');
+      return reply.headers({ ...headers, 'content-type': types[file]!, 'cache-control': 'no-cache' }).send(body);
+    });
+  }
+
   const fail = async (req: FastifyRequest, reply: FastifyReply, why: string) => {
     d.limiter.fail(req.ip);
     // no token, no secret, and no hint which part was wrong: the record says only the source and why
@@ -95,6 +126,12 @@ export function buildApiApp(d: ApiDeps): FastifyInstance {
     const actor = (req: FastifyRequest) => `api:${req.principal!.name}`;
 
     api.get('/api/zones', { preHandler: need('read') }, async () => ({ zones: await d.zones.list() }));
+
+    api.get('/api/me', { preHandler: need('read') }, async (req) => ({
+      name: req.principal!.name,
+      role: req.principal!.role,
+      maxManualMinutes: Math.floor(d.maxManualS / 60),
+    }));
 
     api.get('/api/alerts', { preHandler: need('read') }, async () => ({ alerts: d.alerts.active() }));
 

@@ -203,4 +203,43 @@ describe.skipIf(!pgUp)('operator API: authentication, roles, tokens, audit, brut
     expect(a.rows).toHaveLength(1);
     await app2.close();
   });
+
+  it('the dashboard page is served with a strict policy; its data still needs a token', async () => {
+    const page = await call('GET', '/');
+    expect(page.statusCode).toBe(200);
+    expect(page.headers['content-type']).toMatch(/text\/html/);
+    expect(page.headers['content-security-policy']).toMatch(/default-src 'self'/);
+    expect(page.headers['x-frame-options']).toBe('DENY');
+    expect(page.body).toContain('/app.js');
+    expect((await call('GET', '/app.js')).headers['content-type']).toMatch(/javascript/);
+    expect((await call('GET', '/style.css')).statusCode).toBe(200);
+    expect((await call('GET', '/../package.json')).statusCode).toBe(404);   // no path traversal
+    expect((await call('GET', '/api/me')).statusCode).toBe(401);
+  });
+
+  it('/api/me tells the dashboard who is signed in and the manual-run cap', async () => {
+    const op = await mint('operator', 'dashboard-op');
+    const me = await call('GET', '/api/me', op);
+    expect(me.json()).toEqual({ name: 'dashboard-op', role: 'operator', maxManualMinutes: 5 });
+  });
+
+  it('zones carry live data: newest moisture and the pump state from the last start event', async () => {
+    const op = await mint('operator', 'live-view');
+    const now = Math.floor(Date.now() / 1000);
+    await pool.query("INSERT INTO reading (device_id, zone_id, ts, seq, moisture_pct, temp_c, humidity_pct, flow_lpm) VALUES ('node-1', 1, to_timestamp($1), 7001, 33.5, 26, 61, 0)", [now - 30]);
+    await pool.query("INSERT INTO pump_event (zone_id, ts, kind, reason) VALUES (1, to_timestamp($1), 'start', 'manual')", [now - 20]);
+    const r = await call('GET', '/api/zones', op);
+    const z = (r.json().zones as Array<{ id: number; live: { moisturePct: number; pump: string; readingAtMs: number } }>).find((x) => x.id === 1)!;
+    expect(z.live.moisturePct).toBe(33.5);
+    expect(z.live.pump).toBe('running');
+    expect(Math.abs(z.live.readingAtMs - (now - 30) * 1000)).toBeLessThan(1000);
+    await pool.query("INSERT INTO pump_event (zone_id, ts, kind, reason) VALUES (1, to_timestamp($1), 'fault', 'no-flow')", [now - 10]);
+    const f = (await call('GET', '/api/zones', op)).json().zones.find((x: { id: number }) => x.id === 1);
+    expect(f.live.pump).toBe('fault');
+    expect(f.live.fault).toBe('no-flow');
+    await pool.query("INSERT INTO pump_event (zone_id, ts, kind, reason) VALUES (1, to_timestamp($1), 'manual', 'fault-cleared')", [now - 5]);
+    const c = (await call('GET', '/api/zones', op)).json().zones.find((x: { id: number }) => x.id === 1);
+    expect(c.live.pump).toBe('idle');
+    expect(c.live.fault).toBeNull();
+  });
 });
