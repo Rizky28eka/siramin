@@ -13,7 +13,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "report": "node dist/cli/report.js"
+    "report": "node dist/cli/report.js",
+    "token": "node dist/cli/token.js"
   },
   "dependencies": {
     "fastify": "^5.12.8",

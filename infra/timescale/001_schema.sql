@@ -109,3 +109,17 @@ CREATE TABLE IF NOT EXISTS reading_daily (
   flow_litres   REAL,
   PRIMARY KEY (device_id, zone_id, day)
 );
+
+-- Operator API tokens (task: API authentication). Only the SHA-256 of the secret is stored.
+CREATE TABLE IF NOT EXISTS api_token (
+  id           BIGSERIAL PRIMARY KEY,
+  name         TEXT NOT NULL,
+  role         TEXT NOT NULL CHECK (role IN ('owner','operator','admin')),
+  token_hash   TEXT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by   TEXT NOT NULL,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  revoked_at   TIMESTAMPTZ,
+  last_used_at TIMESTAMPTZ,
+  rotated_from BIGINT
+);

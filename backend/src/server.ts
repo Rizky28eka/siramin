@@ -6,6 +6,10 @@ import { AlertService, type Notifier } from './alerts/service.js';
 import { sweepOffline } from './alerts/sweep.js';
 import { GapTracker, PgGapStore } from './gaps/tracker.js';
 import { AutoIrrigation } from './auto/controller.js';
+import { buildApiApp } from './api/app.js';
+import { alertsPort, auditPort, commandPort, zonesPort } from './api/adapters.js';
+import { FailureLimiter } from './api/limiter.js';
+import { TokenStore } from './api/token-store.js';
 import { runMaintenance } from './maintenance/retention.js';
 import { AnomalyDetector, DEFAULT_ANOMALY_CONFIG } from './domain/anomaly.js';
 import { restorePumpStates } from './anomaly/restore.js';
@@ -21,7 +25,7 @@ import { createTelegram } from './telegram/index.js';
 import { pgOfflineDevices, pgZones } from './telegram/status.js';
 
 const cfg = loadConfig();
-const app = buildApp();
+let app = buildApp(); // healthz only, until the database is connected
 
 if (cfg.MQTT_URL && cfg.DATABASE_URL) {
   const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL });
@@ -76,6 +80,16 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
   });
   notifier = telegram?.notifier ?? null;
   telegram?.bot.start();
+  // operator API (Bearer tokens, roles, audit, brute-force limit); replaces the healthz-only app
+  app = buildApiApp({
+    tokens: new TokenStore(pool),
+    limiter: new FailureLimiter({ maxFailures: 10, windowMs: 10 * 60_000, lockMs: 15 * 60_000, now: () => Date.now() }),
+    maxManualS: cfg.MAX_MANUAL_S,
+    audit: auditPort(pool),
+    zones: zonesPort(pool),
+    alerts: alertsPort(alerts),
+    command: commandPort(pool, dispatcher),
+  });
   const client = startSubscriber({
     url: cfg.MQTT_URL,
     username: cfg.MQTT_USERNAME,
