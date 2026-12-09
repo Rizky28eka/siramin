@@ -61,3 +61,28 @@ Docker menulis aturan iptables sendiri, dan port yang dipublikasikan kontainer (
 - Akun untuk setiap perangkat nyata belum dibuat (hanya `node-1` sebagai uji).
 - Rotasi password dan pemantauan kedaluwarsa sertifikat belum diatur.
 - API dan dasbor tetap tidak dibuka sampai diputuskan.
+
+## Backend Siramin (kontainer `siramin-backend`)
+
+Dijalankan di VPS dari kode commit (`git archive HEAD backend`), di-build di server dengan
+Dockerfile di `/opt/siramin-backend/build/backend/`. Tidak ada secret di image.
+
+- Konfigurasi dan kredensial: `/opt/siramin-backend/backend.env` (mode 600). Berisi
+  `DATABASE_URL` (ke `siramin-timescale` di jaringan Docker internal), `MQTT_URL`
+  (`mqtts://siramin.hellobolo.id:8883`, sertifikat Let's Encrypt, tanpa CA tambahan), dan
+  `UTC_OFFSET_MIN=420`, `MAX_MANUAL_S=300`, `RAW_RETENTION_DAYS=90`, Telegram mati.
+- Port: `127.0.0.1:3410 -> 3000`. Port 3000 di localhost sudah dipakai aplikasi lain di server,
+  jadi tidak dipakai. API **tidak** dipublikasikan ke internet.
+- Jaringan: terhubung ke `siramin-timescale_default` dan `siramin-mosquitto_default` (external).
+- Status: `healthy`. `GET /api/zones` tanpa token mengembalikan 401.
+- Verifikasi: node yang menerbitkan dari luar lewat domain publik tersimpan di database; uji
+  yang diterbitkan kemudian dihapus.
+- Update: buat arsip baru dari commit yang diinginkan, ekstrak ke `build/`, lalu
+  `docker compose build && docker compose up -d`.
+- Rollback: `docker compose down` di `/opt/siramin-backend` (tidak menghapus data database).
+
+## Catatan operasional yang perlu dicek pemilik
+- `bengkelpro-queue-1` tercatat restart 7 kali (kebijakan `unless-stopped`, exit code 0). Waktu start
+  terakhirnya 12:56:49 UTC, sekitar 2 menit setelah reload nginx 12:54:58 UTC. Penyebab belum
+  diketahui; kontainer itu tidak disentuh. Perlu diperiksa pemilik project bengkelpro.
+- Belum ada akun broker untuk perangkat nyata, dan belum ada baris `device`/`zone` untuk node produksi.
