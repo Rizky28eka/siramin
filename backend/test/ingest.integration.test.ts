@@ -5,6 +5,8 @@ import mqtt, { type MqttClient } from 'mqtt';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { GapTracker, PgGapStore } from '../src/gaps/tracker.js';
+import { AnomalyDetector, DEFAULT_ANOMALY_CONFIG } from '../src/domain/anomaly.js';
+import { restorePumpStates } from '../src/anomaly/restore.js';
 import { PgAlertStore } from '../src/alerts/pg-store.js';
 import { actionForExpiredCommand } from '../src/alerts/rules.js';
 import { AlertService } from '../src/alerts/service.js';
@@ -489,5 +491,61 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
 
   it('a report for a zone that does not exist fails clearly', async () => {
     await expect(buildWaterReport(pool, { zoneId: 999, from: '2026-12-01', to: '2026-12-01', offsetMin: 0 })).rejects.toThrow(/does not exist/);
+  });
+
+  describe('anomalies', () => {
+    // Like the server: an engine is initialised from the table before it writes, so ids do not collide.
+    async function anomalyRig() {
+      const sent: string[] = [];
+      const alerts = new AlertService({
+        config: { repeatIntervalMs: 30 * 60_000, utcOffsetMin: 0, summaryHour: null },
+        store: new PgAlertStore(pool),
+        notifier: { notify: async (t) => (sent.push(t), 1) },
+        now: () => Date.now(),
+        onError: (e) => console.error('alert error (test):', e),
+      });
+      const anomalies = new AnomalyDetector(DEFAULT_ANOMALY_CONFIG);
+      const dispatcher = new CommandDispatcher({
+        tracker: new CommandTracker({ ackTimeoutMs: 10_000, maxAttempts: 3, maxDurationS: 300, firstId: 1 }),
+        publish: async () => undefined, audit: new PgPumpLog(pool), now: () => Date.now(), onAlert: () => undefined,
+      });
+      await alerts.init();
+      const deps: RouterDeps = { readings: new PgReadingStore(pool), pumpLog: new PgPumpLog(pool), dispatcher, now: () => Date.now(), alerts, anomalies, criticalMoisturePct: 15 };
+      const reading = (zone: number, seq: number, ts: number, moisturePct: number, flowLpm: number) =>
+        routeMessage(`siramin/node-1/zone/${zone}/reading`, JSON.stringify({ seq, ts, moisturePct, tempC: 25, humidityPct: 60, flowLpm, tankEmpty: false }), deps);
+      const event = (zone: number, kind: string, ts: number) =>
+        routeMessage(`siramin/node-1/zone/${zone}/event`, JSON.stringify({ kind, reason: 'rule', ts }), deps);
+      return { alerts, reading, event, sent };
+    }
+
+    it('a stuck sensor and a leak are raised as warnings from live readings and pump events', async () => {
+      const r = await anomalyRig();
+      const T = Math.floor(Date.now() / 1000) - 3600;
+      // zone 11: 12 identical moisture readings -> stuck sensor
+      for (let i = 1; i <= 12; i++) await r.reading(11, 500 + i, T + i * 60, 41.2, 0);
+      await r.alerts.flush();
+      const stuck = await pool.query("SELECT status, severity FROM alert WHERE type = 'stuck-sensor' AND zone_id = 11");
+      expect(stuck.rows).toEqual([{ status: 'raised', severity: 'warning' }]);
+
+      // zone 11: pump stops (it was idle), then flow with the pump off for 3 readings -> leak
+      await r.event(11, 'stop', T + 13 * 60);
+      for (let i = 13; i <= 15; i++) await r.reading(11, 500 + i, T + i * 60, i % 2 ? 42 : 43, 2);
+      await r.alerts.flush();
+      const leak = await pool.query("SELECT status, severity FROM alert WHERE type = 'leak-suspected' AND zone_id = 11");
+      expect(leak.rows).toEqual([{ status: 'raised', severity: 'warning' }]);
+      expect(r.sent.some((t) => t.includes('kebocoran'))).toBe(true);
+    });
+
+    it('the pump state is restored after a restart from the last pump event', async () => {
+      await pool.query("INSERT INTO zone (id, device_id, name) VALUES (12, 'node-1', 'Uji pompa') ON CONFLICT (id) DO NOTHING");
+      await pool.query("INSERT INTO pump_event (zone_id, ts, kind, reason) VALUES (12, now() - interval '5 minutes', 'start', 'rule')");
+      const det = new AnomalyDetector(DEFAULT_ANOMALY_CONFIG);
+      await restorePumpStates(pool, det);
+      // running pump: flow is expected, so no leak after three readings
+      const T = Math.floor(Date.now() / 1000) - 600;
+      let acts: ReturnType<AnomalyDetector['observe']> = [];
+      for (let i = 0; i < 3; i++) acts = acts.concat(det.observe({ deviceId: 'node-1', zoneId: 12 }, { ts: (T + i * 60) * 1000, moisturePct: 30, flowLpm: 2 }));
+      expect(acts.filter((a) => a.type === 'leak-suspected')).toEqual([]);
+    });
   });
 });

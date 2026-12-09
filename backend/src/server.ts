@@ -5,6 +5,8 @@ import { actionForExpiredCommand } from './alerts/rules.js';
 import { AlertService, type Notifier } from './alerts/service.js';
 import { sweepOffline } from './alerts/sweep.js';
 import { GapTracker, PgGapStore } from './gaps/tracker.js';
+import { AnomalyDetector, DEFAULT_ANOMALY_CONFIG } from './domain/anomaly.js';
+import { restorePumpStates } from './anomaly/restore.js';
 import { CommandDispatcher } from './commands/dispatcher.js';
 import { pgWaterGuard } from './commands/water.js';
 import { alertConfigFrom, loadConfig } from './config.js';
@@ -40,6 +42,8 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     onError: warn,
   });
   await gaps.init();
+  const anomalies = new AnomalyDetector(DEFAULT_ANOMALY_CONFIG);
+  await restorePumpStates(pool, anomalies);
   const tracker = new CommandTracker({
     ackTimeoutMs: 10_000,
     maxAttempts: 3,
@@ -75,7 +79,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     username: cfg.MQTT_USERNAME,
     password: cfg.MQTT_PASSWORD,
     onMessage: async (topic, payload) => {
-      const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, gaps, criticalMoisturePct: cfg.CRITICAL_MOISTURE_PCT });
+      const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, gaps, anomalies, criticalMoisturePct: cfg.CRITICAL_MOISTURE_PCT });
       if (result !== 'stored' && result !== 'duplicate' && result !== 'event-stored' && result !== 'ack-applied') {
         console.warn(`ingest ${result}: ${topic}`);
       }

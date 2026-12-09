@@ -9,7 +9,11 @@ export type AlertType =
   | 'ota-failed'
   | 'low-battery'
   | 'sensor-invalid'
-  | 'command-unacknowledged';
+  | 'command-unacknowledged'
+  | 'stuck-sensor'
+  | 'moisture-jump'
+  | 'leak-suspected'
+  | 'no-moisture-response';
 
 export type Severity = 'critical' | 'warning';
 
@@ -24,6 +28,11 @@ export const SEVERITY: Record<AlertType, Severity> = {
   'ota-failed': 'warning',
   'low-battery': 'warning',
   'sensor-invalid': 'warning',
+  // anomalies are warnings: they need a look, not an immediate pump action
+  'stuck-sensor': 'warning',
+  'moisture-jump': 'warning',
+  'leak-suspected': 'warning',
+  'no-moisture-response': 'warning',
 };
 
 export interface AlertKey {

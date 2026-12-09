@@ -1,5 +1,6 @@
 import type { AlertAction } from '../alerts/rules.js';
 import type { GapTracker } from '../gaps/tracker.js';
+import type { AnomalyAction, PumpKind, ZoneRef } from '../domain/anomaly.js';
 import { actionsFromAck, actionsFromPumpEvent, actionsFromReading } from '../alerts/rules.js';
 import type { CommandDispatcher } from '../commands/dispatcher.js';
 import { ackSchema, eventSchema } from '../domain/command.js';
@@ -21,6 +22,10 @@ export interface RouterDeps {
   // Optional: turn what arrives into alerts. A failure here never fails the ingest.
   alerts?: { apply(actions: AlertAction[]): Promise<void> };
   gaps?: Pick<GapTracker, 'observe'>;
+  anomalies?: {
+    observe(z: ZoneRef, r: { ts: number; moisturePct: number; flowLpm: number }): AnomalyAction[];
+    pumpEvent(z: ZoneRef, kind: PumpKind, ts: number): void;
+  };
   criticalMoisturePct?: number;
 }
 
@@ -56,6 +61,10 @@ export async function routeMessage(topic: string, payload: Buffer | string, d: R
     if (result === 'stored' && d.alerts && Math.abs(d.now() - r.ts * 1000) <= FRESH_MS) {
       await applyAlerts(d, actionsFromReading(t.deviceId, t.zoneId, r, { criticalMoisturePct: d.criticalMoisturePct ?? 15 }));
     }
+    if (result === 'stored' && d.anomalies) {
+      const acts = d.anomalies.observe({ deviceId: t.deviceId, zoneId: t.zoneId }, { ts: r.ts * 1000, moisturePct: r.moisturePct, flowLpm: r.flowLpm });
+      await applyAlerts(d, acts.map((a) => ({ op: a.op, key: { type: a.type, deviceId: t.deviceId, zoneId: t.zoneId }, message: a.message }) as AlertAction));
+    }
     return result;
   }
 
@@ -78,6 +87,9 @@ export async function routeMessage(topic: string, payload: Buffer | string, d: R
     if (!ev.success) return 'invalid';
     await d.pumpLog.addPumpEvent(t.zoneId, ev.data.ts ?? Math.floor(d.now() / 1000), ev.data.kind, ev.data.reason);
     await applyAlerts(d, actionsFromPumpEvent(t.deviceId, t.zoneId, ev.data));
+    if (d.anomalies && (ev.data.kind === 'start' || ev.data.kind === 'stop' || ev.data.kind === 'fault')) {
+      d.anomalies.pumpEvent({ deviceId: t.deviceId, zoneId: t.zoneId }, ev.data.kind, (ev.data.ts ?? Math.floor(d.now() / 1000)) * 1000);
+    }
     return 'event-stored';
   } catch {
     return 'store-error';
