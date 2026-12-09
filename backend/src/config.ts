@@ -9,6 +9,7 @@ const schema = z.object({
   MQTT_URL: z.string().optional(),
   MQTT_USERNAME: z.string().optional(),
   MQTT_PASSWORD: z.string().optional(),
+  MQTT_CA_FILE: z.string().optional(), // CA that signed the broker certificate (mqtts://)
   MAX_MANUAL_S: z.coerce.number().int().min(1).max(3600).default(300), // cap for one manual run
   // DEMO values (see domain/demo-config.ts): change per installation after calibration
   GAP_CAP_S: z.coerce.number().int().min(1).max(86_400).default(300),

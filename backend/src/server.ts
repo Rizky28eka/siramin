@@ -100,6 +100,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     url: cfg.MQTT_URL,
     username: cfg.MQTT_USERNAME,
     password: cfg.MQTT_PASSWORD,
+    caFile: cfg.MQTT_CA_FILE,
     onMessage: async (topic, payload) => {
       const result = await routeMessage(topic, payload, { readings: new PgReadingStore(pool), pumpLog: log, dispatcher, now: () => Date.now(), alerts, gaps, anomalies, criticalMoisturePct: cfg.CRITICAL_MOISTURE_PCT });
       if (result !== 'stored' && result !== 'duplicate' && result !== 'event-stored' && result !== 'ack-applied') {
