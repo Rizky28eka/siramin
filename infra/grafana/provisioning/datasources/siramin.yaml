@@ -1,0 +1,16 @@
+apiVersion: 1
+datasources:
+  - name: Siramin
+    uid: siramin-db
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: $__env{SIRAMIN_DB_HOST}   # host:port, for example 127.0.0.1:5432
+    user: $__env{SIRAMIN_DB_USER}  # a role with SELECT only
+    database: $__env{SIRAMIN_DB_NAME}
+    jsonData:
+      sslmode: disable             # set to require/verify-full if the database is remote
+      postgresVersion: 1600
+      timescaledb: true            # enables time_bucket in $__timeGroup; set false on plain PostgreSQL
+    secureJsonData:
+      password: $__env{SIRAMIN_DB_PASSWORD}
+    editable: false

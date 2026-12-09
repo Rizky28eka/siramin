@@ -24,7 +24,7 @@ database and a user, then apply `infra/timescale/001_schema.sql`.
 
 ## Grafana (not yet tested)
 
-See `infra/grafana/README.md`.
+See `infra/grafana/README.md` (provisioning and dashboard exist; checked locally against plain PostgreSQL only).
 
 ## Backend service (not yet tested)
 
