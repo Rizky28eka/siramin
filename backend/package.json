@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "report": "node dist/cli/report.js",
-    "token": "node dist/cli/token.js"
+    "token": "node dist/cli/token.js",
+    "ota-sign": "node dist/cli/ota-sign.js"
   },
   "dependencies": {
     "fastify": "^5.12.8",

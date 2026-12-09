@@ -105,7 +105,8 @@
         "colorMode": "value",
         "graphMode": "none",
         "textMode": "value"
-      }
+      },
+      "description": "Colours use DEMO thresholds (30 and 45 percent); see the zone table for the configured values."
     },
     {
       "id": 2,
@@ -353,7 +354,8 @@
         "tooltip": {
           "mode": "multi"
         }
-      }
+      },
+      "description": "Reference lines are DEMO values (on_below 30, off_above 45). Calibrate per zone; the zone table holds the real thresholds."
     },
     {
       "id": 6,
@@ -379,7 +381,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(ts,$__interval), avg(temp_c) AS \"temperature (\u00b0C)\", avg(humidity_pct) AS \"humidity (%)\" FROM reading WHERE $__timeFilter(ts) AND zone_id = $zone GROUP BY 1 ORDER BY 1"
+          "rawSql": "SELECT $__timeGroupAlias(ts,$__interval), avg(temp_c) AS \"temperature (°C)\", avg(humidity_pct) AS \"humidity (%)\" FROM reading WHERE $__timeFilter(ts) AND zone_id = $zone GROUP BY 1 ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -456,7 +458,7 @@
     {
       "id": 8,
       "type": "barchart",
-      "title": "Water used per day (L)",
+      "title": "Water used per local day (L)",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "siramin-db"
@@ -477,7 +479,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH r AS (SELECT ts, flow_lpm, extract(epoch FROM ts - lag(ts) OVER (ORDER BY ts)) AS dt FROM reading WHERE zone_id = $zone AND $__timeFilter(ts)) SELECT date_trunc('day', ts) AS day, sum(flow_lpm * least(coalesce(dt, 0), 300) / 60.0) AS litres FROM r GROUP BY 1 ORDER BY 1"
+          "rawSql": "SELECT day, flow_litres AS litres FROM reading_daily WHERE zone_id = $zone AND day >= $__timeFrom()::date AND day <= $__timeTo()::date ORDER BY day"
         }
       ],
       "fieldConfig": {
@@ -493,7 +495,7 @@
           "showLegend": false
         }
       },
-      "description": "Litres estimated from flow readings; a gap longer than 5 minutes counts as 5 minutes."
+      "description": "Litres per local day from the daily summary table reading_daily, the same definition as the CSV report and the daily water cap. Day boundaries follow the installation's UTC_OFFSET_MIN, not the database session time zone. A reading gap longer than 5 minutes counts as 5 minutes (documented rule)."
     },
     {
       "id": 9,
@@ -530,5 +532,6 @@
       },
       "options": {}
     }
-  ]
+  ],
+  "description": "Field overview. Day boundaries for water use come from the reading_daily summary (local day, UTC_OFFSET_MIN). Threshold colours and reference lines are DEMO values until calibrated."
 }

@@ -11,6 +11,7 @@
 #include <deque>
 #include <vector>
 #include "reading_journal.h"
+#include "ota_policy.h"
 
 using namespace siramin;
 
@@ -644,6 +645,102 @@ void test_no_command_means_no_run_after_reboot_even_if_moisture_is_low() {
   TEST_ASSERT_FALSE(s.update(sup(5, true, 0, false), 1000));
 }
 
+// ---- OTA policy: signature, anti-rollback, digest, probation (signature check is injected) ----
+
+static OtaManifest okManifest(uint32_t version) {
+  OtaManifest m{};
+  m.version = version;
+  m.size = 1000;
+  strcpy(m.product, "siramin-node");
+  strcpy(m.channel, "stable");
+  strcpy(m.keyId, "ota-2026-a");
+  strcpy(m.sha256Hex, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  return m;
+}
+
+void test_ota_accepts_a_newer_signed_image_for_this_product() {
+  OtaPolicy p(3, "siramin-node", "stable");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::Accept, (int)p.checkOffer(okManifest(4), true));
+  TEST_ASSERT_EQUAL((int)OtaState::Offered, (int)p.state());
+}
+
+void test_ota_refuses_a_bad_signature_before_anything_else() {
+  OtaPolicy p(3, "siramin-node", "stable");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectSignature, (int)p.checkOffer(okManifest(4), false));
+  TEST_ASSERT_EQUAL((int)OtaState::Rejected, (int)p.state());
+}
+
+void test_ota_refuses_an_older_or_equal_version_so_no_rollback_by_replay() {
+  OtaPolicy p(3, "siramin-node", "stable");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectRollback, (int)p.checkOffer(okManifest(2), true));
+  OtaPolicy q(3, "siramin-node", "stable");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectRollback, (int)q.checkOffer(okManifest(3), true));
+}
+
+void test_ota_refuses_another_product_or_channel() {
+  OtaPolicy p(3, "siramin-node", "stable");
+  OtaManifest m = okManifest(4);
+  strcpy(m.product, "other-device");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectProduct, (int)p.checkOffer(m, true));
+  OtaPolicy q(3, "siramin-node", "stable");
+  OtaManifest c = okManifest(4);
+  strcpy(c.channel, "beta");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectChannel, (int)q.checkOffer(c, true));
+}
+
+void test_ota_checks_size_and_digest_of_what_was_downloaded() {
+  OtaPolicy p(3, "siramin-node", "stable");
+  TEST_ASSERT_EQUAL((int)OtaVerdict::Accept, (int)p.checkOffer(okManifest(4), true));
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectSize, (int)p.checkImage(999, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+  TEST_ASSERT_EQUAL((int)OtaState::Rejected, (int)p.state());
+  OtaPolicy q(3, "siramin-node", "stable");
+  q.checkOffer(okManifest(4), true);
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectDigest, (int)q.checkImage(1000, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+  OtaPolicy r(3, "siramin-node", "stable");
+  r.checkOffer(okManifest(4), true);
+  TEST_ASSERT_EQUAL((int)OtaVerdict::Accept, (int)r.checkImage(1000, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+  TEST_ASSERT_EQUAL((int)OtaState::Verified, (int)r.state());
+}
+
+void test_ota_probation_confirms_only_when_healthy_in_time() {
+  OtaPolicy p(3, "siramin-node", "stable", 120000);
+  p.checkOffer(okManifest(4), true);
+  p.checkImage(1000, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  p.markInstalled(1000);
+  TEST_ASSERT_EQUAL((int)OtaState::Installed, (int)p.state());
+  TEST_ASSERT_FALSE(p.tick(60000));                       // still on probation
+  TEST_ASSERT_TRUE(p.confirmHealthy(60000));
+  TEST_ASSERT_EQUAL((int)OtaState::Confirmed, (int)p.state());
+  TEST_ASSERT_FALSE(p.tick(900000));                      // a confirmed image never rolls back
+}
+
+void test_ota_rolls_back_when_health_is_not_confirmed_in_time() {
+  OtaPolicy p(3, "siramin-node", "stable", 120000);
+  p.checkOffer(okManifest(4), true);
+  p.checkImage(1000, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  p.markInstalled(1000);
+  TEST_ASSERT_TRUE(p.tick(1000 + 120000));                // time is up: roll back
+  TEST_ASSERT_EQUAL((int)OtaState::RolledBack, (int)p.state());
+  TEST_ASSERT_FALSE(p.confirmHealthy(130000));            // too late to confirm
+}
+
+void test_ota_probation_is_wrap_safe_across_millis_overflow() {
+  OtaPolicy p(3, "siramin-node", "stable", 120000);
+  p.checkOffer(okManifest(4), true);
+  p.checkImage(1000, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  uint32_t start = 0xFFFFFFFFu - 1000;
+  p.markInstalled(start);
+  TEST_ASSERT_FALSE(p.tick(start + 60000));               // wrapped, still within the window
+  TEST_ASSERT_TRUE(p.tick(start + 120000));
+}
+
+void test_ota_out_of_order_steps_are_refused() {
+  OtaPolicy p(3, "siramin-node", "stable");
+  TEST_ASSERT_FALSE(p.markInstalled(0));                  // nothing verified yet
+  TEST_ASSERT_FALSE(p.confirmHealthy(0));
+  TEST_ASSERT_EQUAL((int)OtaVerdict::RejectMalformed, (int)p.checkImage(1000, "aaaa"));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_median_odd_even_and_outlier);
@@ -681,6 +778,15 @@ int main(int, char**) {
   RUN_TEST(test_standalone_controller_still_has_its_local_rule);
   RUN_TEST(test_command_expires_on_node_when_server_goes_silent);
   RUN_TEST(test_no_command_means_no_run_after_reboot_even_if_moisture_is_low);
+  RUN_TEST(test_ota_accepts_a_newer_signed_image_for_this_product);
+  RUN_TEST(test_ota_refuses_a_bad_signature_before_anything_else);
+  RUN_TEST(test_ota_refuses_an_older_or_equal_version_so_no_rollback_by_replay);
+  RUN_TEST(test_ota_refuses_another_product_or_channel);
+  RUN_TEST(test_ota_checks_size_and_digest_of_what_was_downloaded);
+  RUN_TEST(test_ota_probation_confirms_only_when_healthy_in_time);
+  RUN_TEST(test_ota_rolls_back_when_health_is_not_confirmed_in_time);
+  RUN_TEST(test_ota_probation_is_wrap_safe_across_millis_overflow);
+  RUN_TEST(test_ota_out_of_order_steps_are_refused);
   RUN_TEST(test_ring_is_first_in_first_out);
   RUN_TEST(test_ring_drops_the_oldest_when_full_and_counts_the_loss);
   RUN_TEST(test_ring_with_no_storage_never_crashes);
