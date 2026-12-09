@@ -11,7 +11,8 @@ import { alertsPort, auditPort, commandPort, zonesPort } from './api/adapters.js
 import { FailureLimiter } from './api/limiter.js';
 import { TokenStore } from './api/token-store.js';
 import { runMaintenance } from './maintenance/retention.js';
-import { AnomalyDetector, DEFAULT_ANOMALY_CONFIG } from './domain/anomaly.js';
+import { AnomalyDetector } from './domain/anomaly.js';
+import { demoFromConfig } from './domain/demo-config.js';
 import { restorePumpStates } from './anomaly/restore.js';
 import { CommandDispatcher } from './commands/dispatcher.js';
 import { pgWaterGuard } from './commands/water.js';
@@ -48,7 +49,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     onError: warn,
   });
   await gaps.init();
-  const anomalies = new AnomalyDetector(DEFAULT_ANOMALY_CONFIG);
+  const anomalies = new AnomalyDetector(demoFromConfig(cfg).anomaly); // DEMO values, see domain/demo-config.ts
   await restorePumpStates(pool, anomalies);
   const tracker = new CommandTracker({
     ackTimeoutMs: 10_000,
@@ -65,7 +66,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
     audit: log,
     now: () => Date.now(),
     onAlert: (c) => void alerts.apply([actionForExpiredCommand(c)]),
-    waterGuard: pgWaterGuard(pool, cfg.UTC_OFFSET_MIN, () => Date.now()),
+    waterGuard: pgWaterGuard(pool, cfg.UTC_OFFSET_MIN, () => Date.now(), cfg.GAP_CAP_S),
     onError: (err) => console.warn('dispatcher error:', err instanceof Error ? err.message : err),
   });
   const telegram = createTelegram(cfg, {
@@ -121,7 +122,7 @@ if (cfg.MQTT_URL && cfg.DATABASE_URL) {
   setInterval(() => void alerts.tick().catch(warn), 10_000).unref();
   // daily summaries, then raw-data retention (see maintenance/retention.ts)
   const maintain = () =>
-    runMaintenance(pool, { now: Date.now(), offsetMin: cfg.UTC_OFFSET_MIN, rawRetentionDays: cfg.RAW_RETENTION_DAYS })
+    runMaintenance(pool, { now: Date.now(), offsetMin: cfg.UTC_OFFSET_MIN, rawRetentionDays: cfg.RAW_RETENTION_DAYS, gapCapS: cfg.GAP_CAP_S })
       .then((r) => { if (r.pruned > 0) console.log(`maintenance: summarised ${r.rolledUp} day rows, removed ${r.pruned} raw readings`); })
       .catch(warn);
   void maintain();

@@ -475,7 +475,7 @@ describe.skipIf(!pgUp)('MQTT ingest and pump commands against a local broker and
     expect(lines[3]).toBe('10,"Kebun, ""Utara""",2026-12-03,14,1');     // includes the outage rule (+5 L)
     expect(r.summary).toMatchObject({ days: 3, daysWithData: 2, litres: 23 });
     expect(r.summaryText).toContain('2 hari berdata');
-    expect(r.summaryText).toContain('dihitung 5 menit');
+    expect(r.summaryText).toContain('dihitung 300 detik');
 
     const { dir, cleanup } = tempDir();
     try {

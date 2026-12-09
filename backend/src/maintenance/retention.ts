@@ -42,7 +42,7 @@ const ROLLUP = `
          ((ts AT TIME ZONE 'UTC') + make_interval(mins => $2))::date AS day,
          count(*) FILTER (WHERE moisture_pct IS NOT NULL),
          avg(moisture_pct), min(moisture_pct), max(moisture_pct), avg(temp_c),
-         sum(coalesce(flow_lpm, 0) * least(coalesce(dt, 0), 300) / 60.0)
+         sum(coalesce(flow_lpm, 0) * least(coalesce(dt, 0), $5::int) / 60.0)
   FROM lagged
   WHERE inr
   GROUP BY device_id, zone_id, day
@@ -50,10 +50,10 @@ const ROLLUP = `
     samples = EXCLUDED.samples, moisture_avg = EXCLUDED.moisture_avg, moisture_min = EXCLUDED.moisture_min,
     moisture_max = EXCLUDED.moisture_max, temp_avg = EXCLUDED.temp_avg, flow_litres = EXCLUDED.flow_litres`;
 
-export async function rollupDays(pool: Pool, zoneId: number | null, from: string, to: string, offsetMin: number): Promise<number> {
+export async function rollupDays(pool: Pool, zoneId: number | null, from: string, to: string, offsetMin: number, gapCapS = 300): Promise<number> {
   const s = new Date(Date.parse(`${from}T00:00:00Z`) - offsetMin * 60_000).toISOString();
   const e = new Date(Date.parse(`${addDays(to, 1)}T00:00:00Z`) - offsetMin * 60_000).toISOString();
-  const res = await pool.query(ROLLUP, [zoneId, offsetMin, s, e]);
+  const res = await pool.query(ROLLUP, [zoneId, offsetMin, s, e, gapCapS]);
   return res.rowCount ?? 0;
 }
 
@@ -79,12 +79,12 @@ export interface MaintenanceResult {
 // included), then removes raw data older than the retention where a summary exists.
 export async function runMaintenance(
   pool: Pool,
-  p: { now: number; offsetMin: number; rawRetentionDays: number },
+  p: { now: number; offsetMin: number; rawRetentionDays: number; gapCapS?: number },
 ): Promise<MaintenanceResult> {
   const today = localDayOf(p.now, p.offsetMin);
   const yesterday = addDays(today, -1);
   const lookback = p.rawRetentionDays > 0 ? p.rawRetentionDays + 2 : 30;
-  const rolledUp = await rollupDays(pool, null, addDays(yesterday, -lookback), yesterday, p.offsetMin);
+  const rolledUp = await rollupDays(pool, null, addDays(yesterday, -lookback), yesterday, p.offsetMin, p.gapCapS ?? 300);
   let pruned = 0;
   if (p.rawRetentionDays > 0) {
     pruned = await pruneRaw(pool, addDays(today, -p.rawRetentionDays), p.offsetMin);

@@ -11,7 +11,7 @@ import { World, ZONE, type FieldModel } from './sim/world.js';
 const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgres://localhost:5432/postgres';
 const START_MS = Date.UTC(2026, 11, 8, 23, 0, 0); // 06:00 local (UTC+7)
 
-let pgUp = false;
+let pgUp: boolean;
 try {
   const c = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: 1500 });
   await c.connect();
@@ -292,7 +292,7 @@ describe.skipIf(!simReady)('simulated node and server end to end (no hardware)',
   });
 
   it('11. an automatic run is refused once the zone has used its daily water cap', async () => {
-    await withWorld(async (w, pool) => {
+    await withWorld(async (w) => {
       field(w, { moisturePct: 25, wetPerMinute: 1, flowLpm: 2 });
       await w.startServer();
       await run(w, 70);

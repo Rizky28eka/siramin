@@ -5,6 +5,7 @@ import pg from 'pg';
 import { loadConfig } from '../config.js';
 import { buildWaterReport, writeReportFile } from '../reports/water-report.js';
 import { parseReportArgs } from './report-args.js';
+import { demoFromConfig } from '../domain/demo-config.js';
 
 async function main(): Promise<number> {
   const parsed = parseReportArgs(process.argv.slice(2));
@@ -20,7 +21,7 @@ async function main(): Promise<number> {
   }
   const pool = new pg.Pool({ connectionString: cfg.DATABASE_URL });
   try {
-    const r = await buildWaterReport(pool, { ...parsed.args, offsetMin: cfg.UTC_OFFSET_MIN });
+    const r = await buildWaterReport(pool, { ...parsed.args, offsetMin: cfg.UTC_OFFSET_MIN, gapCapS: cfg.GAP_CAP_S, drying: demoFromConfig(cfg).drying });
     if (parsed.args.out) {
       writeReportFile(parsed.args.out, r.csv);
       console.error(`CSV written: ${parsed.args.out}`);

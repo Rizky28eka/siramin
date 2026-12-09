@@ -11,7 +11,7 @@ const SQL = `
     WHERE zone_id = $1
       AND ts >= COALESCE((SELECT max(ts) FROM reading WHERE zone_id = $1 AND ts < $2::timestamptz), $2::timestamptz)
   )
-  SELECT coalesce(sum(flow_lpm * least(coalesce(dt, 0), 300) / 60.0), 0) AS used,
+  SELECT coalesce(sum(flow_lpm * least(coalesce(dt, 0), $3::int) / 60.0), 0) AS used,
          (SELECT daily_cap_l FROM zone WHERE id = $1) AS cap,
          (SELECT enabled FROM zone WHERE id = $1) AS enabled
   FROM r
@@ -23,9 +23,9 @@ export function localDayStart(nowMs: number, offsetMin: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) - offsetMin * 60_000).toISOString();
 }
 
-export function pgWaterGuard(pool: Pool, offsetMin = 0, now: () => number = () => Date.now()): WaterGuard {
+export function pgWaterGuard(pool: Pool, offsetMin = 0, now: () => number = () => Date.now(), gapCapS = 300): WaterGuard {
   return async (zoneId) => {
-    const { rows } = await pool.query<{ used: number | string; cap: number | string | null; enabled: boolean | null }>(SQL, [zoneId, localDayStart(now(), offsetMin)]);
+    const { rows } = await pool.query<{ used: number | string; cap: number | string | null; enabled: boolean | null }>(SQL, [zoneId, localDayStart(now(), offsetMin), gapCapS]);
     const row = rows[0];
     // An unknown zone is not in service: fail closed.
     return {

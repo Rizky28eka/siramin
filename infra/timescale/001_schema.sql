@@ -1,7 +1,6 @@
--- Siramin schema sketch for PostgreSQL + TimescaleDB (one database per installation).
--- Apply manually: psql -d siramin -f infra/timescale/001_schema.sql
--- Not yet exercised against a running database; see README, Status.
-CREATE EXTENSION IF NOT EXISTS timescaledb;
+-- Siramin schema for PostgreSQL (one database per installation). Plain PostgreSQL is the supported
+-- base; TimescaleDB is optional and added by 002_timescale_optional.sql when it is installed.
+-- Apply: psql -d siramin -f infra/timescale/001_schema.sql   (then 002, optional)
 
 CREATE TABLE IF NOT EXISTS device (
   id           TEXT PRIMARY KEY,
@@ -37,7 +36,6 @@ CREATE TABLE IF NOT EXISTS reading (
   tank_empty   BOOLEAN,
   PRIMARY KEY (device_id, zone_id, ts, seq)
 );
-SELECT create_hypertable('reading', 'ts', if_not_exists => TRUE);
 
 CREATE TABLE IF NOT EXISTS pump_event (
   id        BIGSERIAL PRIMARY KEY,

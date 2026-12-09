@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import type { DayLitres } from '../domain/water.js';
 
 // Litres per local day from flow readings: each reading's flow times the seconds since the
-// previous reading, where a gap longer than 5 minutes counts as 5 minutes. Days follow the
+// previous reading, where a gap longer than gapCapS (DEMO default 300 s) counts as gapCapS. Days follow the
 // installation's UTC offset (UTC_OFFSET_MIN), the same definition as the daily cap and alerts.
 // The window starts at the last reading before the first day, so the first reading of the
 // first day has its real previous reading and is not treated as the start of the series.
@@ -16,7 +16,7 @@ const SQL = `
   )
   -- the local calendar day, from UTC wall time (not the session time zone)
   SELECT to_char(((ts AT TIME ZONE 'UTC') + make_interval(mins => $4))::date, 'YYYY-MM-DD') AS day,
-         sum(flow_lpm * least(coalesce(dt, 0), 300) / 60.0) AS litres
+         sum(flow_lpm * least(coalesce(dt, 0), $5::int) / 60.0) AS litres
   FROM r
   WHERE ts >= $2::timestamptz
   GROUP BY 1
@@ -29,8 +29,8 @@ export function localRange(from: string, to: string, offsetMin: number): { start
   return { start: new Date(start).toISOString(), end: new Date(end).toISOString() };
 }
 
-export async function dailyLitres(pool: Pool, zoneId: number, from: string, to: string, offsetMin: number): Promise<DayLitres[]> {
+export async function dailyLitres(pool: Pool, zoneId: number, from: string, to: string, offsetMin: number, gapCapS = 300): Promise<DayLitres[]> {
   const { start, end } = localRange(from, to, offsetMin);
-  const { rows } = await pool.query<{ day: string; litres: string | number }>(SQL, [zoneId, start, end, offsetMin]);
+  const { rows } = await pool.query<{ day: string; litres: string | number }>(SQL, [zoneId, start, end, offsetMin, gapCapS]);
   return rows.map((r) => ({ day: r.day, litres: Number(r.litres) }));
 }

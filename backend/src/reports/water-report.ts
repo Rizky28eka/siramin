@@ -26,7 +26,7 @@ function dayList(from: string, to: string): string[] {
 // a missing day is never written as zero water used.
 export async function buildWaterReport(
   pool: Pool,
-  p: { zoneId: number; from: string; to: string; offsetMin: number },
+  p: { zoneId: number; from: string; to: string; offsetMin: number; gapCapS?: number; drying?: { minSamples: number; riseThreshold: number; minSpanHours: number } },
 ): Promise<WaterReport> {
   const z = await pool.query<{ name: string; on_below: number }>('SELECT name, on_below FROM zone WHERE id = $1', [p.zoneId]);
   if (!z.rows[0]) throw new Error(`zone ${p.zoneId} does not exist`);
@@ -41,9 +41,10 @@ export async function buildWaterReport(
   );
   const drying = estimateDrying(
     m.rows.map((r) => ({ ts: Number(r.ts_ms), moisturePct: Number(r.moisture_pct) })),
-    { onBelowPct: Number(z.rows[0].on_below), minSamples: 12, minSpanMs: 2 * 3_600_000, riseThreshold: 2 },
+    { onBelowPct: Number(z.rows[0].on_below), minSamples: p.drying?.minSamples ?? 12, minSpanMs: (p.drying?.minSpanHours ?? 2) * 3_600_000, riseThreshold: p.drying?.riseThreshold ?? 2 },
   );
-  const daily = await dailyLitres(pool, p.zoneId, p.from, p.to, p.offsetMin);
+  const gapCapS = p.gapCapS ?? 300;
+  const daily = await dailyLitres(pool, p.zoneId, p.from, p.to, p.offsetMin, gapCapS);
   const byDay = new Map(daily.map((d) => [d.day, d.litres]));
   const rows = dayList(p.from, p.to).map((day) => {
     const litres = byDay.get(day);
@@ -55,7 +56,7 @@ export async function buildWaterReport(
     `Zona ${p.zoneId} (${zoneName}), ${summary.from} s.d. ${summary.to}: ${summary.litres} L dalam ${summary.days} hari ` +
     `(${summary.daysWithData} hari berdata).\n` +
     `Periode pembanding ${summary.prevFrom} s.d. ${summary.prevTo}: ${summary.prevLitres} L. Perubahan: ${change}.\n` +
-    `Perkiraan dari debit; celah data lebih dari 5 menit dihitung 5 menit.\n` +
+    `Perkiraan dari debit; celah data lebih dari ${gapCapS} detik dihitung ${gapCapS} detik (nilai DEMO bila belum dikalibrasi).\n` +
     drying.note;
   return {
     zoneName,
