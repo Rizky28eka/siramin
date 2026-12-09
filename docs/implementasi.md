@@ -11,7 +11,7 @@ Acuan: `README.id.md`. Centang hanya setelah kriteria "Selesai bila" terbukti de
 ## Fase 1: satu node mengirim data ke server dan dasbor
 
 - [ ] Firmware: sampling SHT31, kelembapan tanah, debit; filter median + EMA; kirim JSON lewat MQTT. Selesai bila: pembacaan masuk ke tabel `reading` dari perangkat nyata.
-- [ ] Backend: pelanggan MQTT, validasi dengan `readingSchema`, simpan ke Timescale. Selesai bila: tes integrasi dengan broker lokal.
+- [x] Backend: pelanggan MQTT, validasi dengan `readingSchema`, simpan ke Timescale. Selesai bila: tes integrasi dengan broker lokal. Bukti: `npm run lint && npm test && npm run build` di `backend/` (25 tes lulus, termasuk `ingest.integration.test.ts` dengan broker Aedes dan PostgreSQL sementara). Belum diuji: Mosquitto dan TimescaleDB sungguhan (tidak terpasang di mesin ini; pernyataan hypertable dibuang dalam tes).
 - [ ] Grafana: panel kelembapan, suhu, debit.
 
 ## Fase 2: kontrol pompa dengan aturan dan pengaman

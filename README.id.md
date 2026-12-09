@@ -175,7 +175,7 @@ Nama lahan dan logo di dasbor; jumlah zona, ambang kelembapan, jadwal, batas dur
 
 ## Status
 
-Kerangka proyek sudah terpasang. Backend (Fastify, TypeScript) berhasil dibangun, lolos lint, dan lulus 15 tes; pustaka logika firmware lulus 9 tes di host dengan `pio test -e native`. Firmware ESP32-S3 **belum dikompilasi dan belum di-flash** (`src/main.cpp` masih kerangka kosong), dan berkas konfigurasi Mosquitto, TimescaleDB, dan Grafana ada tetapi **belum dipasang dan belum dijalankan**. Belum ada fitur yang diimplementasikan: belum ada pelanggan MQTT, akses basis data, bot Telegram, maupun dasbor.
+Kerangka proyek sudah terpasang. Backend (Fastify, TypeScript) berhasil dibangun, lolos lint, dan lulus 25 tes; pustaka logika firmware lulus 9 tes di host dengan `pio test -e native`. Firmware ESP32-S3 **belum dikompilasi dan belum di-flash** (`src/main.cpp` masih kerangka kosong), dan berkas konfigurasi Mosquitto, TimescaleDB, dan Grafana ada tetapi **belum dipasang dan belum dijalankan**. Pelanggan MQTT yang memvalidasi dan menyimpan pembacaan ke PostgreSQL sudah ada dan diuji dengan broker lokal (Aedes) dan PostgreSQL biasa; **belum diuji dengan Mosquitto dan TimescaleDB sungguhan**. Belum ada bot Telegram, kontrol pompa dari server, maupun dasbor.
 
 ## Memulai
 

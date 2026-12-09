@@ -175,7 +175,7 @@ Farm name and logo on the dashboard; the number of zones, moisture thresholds, s
 
 ## Status
 
-The project skeleton is installed. The backend (Fastify, TypeScript) builds, lints and passes 15 tests; the firmware logic library passes 9 host tests with `pio test -e native`. The ESP32-S3 firmware has **not been compiled or flashed** (`src/main.cpp` is an empty skeleton), and Mosquitto, TimescaleDB and Grafana configuration files exist but have **not been installed or run**. No feature is implemented yet: there is no MQTT subscriber, no database access, no Telegram bot and no dashboard.
+The project skeleton is installed. The backend (Fastify, TypeScript) builds, lints and passes 25 tests; the firmware logic library passes 9 host tests with `pio test -e native`. The ESP32-S3 firmware has **not been compiled or flashed** (`src/main.cpp` is an empty skeleton), and Mosquitto, TimescaleDB and Grafana configuration files exist but have **not been installed or run**. The MQTT subscriber that validates and stores readings in PostgreSQL exists and is tested against an in-process broker (Aedes) and plain PostgreSQL; it has **not been tested with real Mosquitto and TimescaleDB**. There is no Telegram bot, no server-side pump control and no dashboard yet.
 
 ## Getting started
 
