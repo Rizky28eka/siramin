@@ -24,3 +24,16 @@ jobs:
         with: { python-version: '3.12' }
       - run: pip install platformio
       - run: pio test -e native
+
+  # Hanya setelah semua pemeriksaan lulus: geser cabang `release`, yang ditarik dan ditayangkan VPS.
+  release:
+    needs: [backend, firmware-native]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git push origin HEAD:refs/heads/release
