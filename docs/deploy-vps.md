@@ -23,12 +23,12 @@ perubahan di bawah sudah dicatat dengan cara rollback-nya. Tidak ada password at
 
 ### 2. nginx (host)
 - Ditambah satu vhost: `/etc/nginx/sites-available/siramin.hellobolo.id`, dengan symlink di `sites-enabled`.
-- Vhost ini hanya melayani tantangan ACME di `/.well-known/acme-challenge/` (webroot `/var/www/siramin-acme`) dan menjawab 404 untuk sisanya. Tidak ada proxy ke aplikasi.
+- Vhost ini hanya melayani tantangan ACME di `/.well-known/acme-challenge/` (webroot `/var/www/bolo/projects/siramin-acme`) dan menjawab 404 untuk sisanya. Tidak ada proxy ke aplikasi.
 - Sebelum reload: `nginx -t` lolos. Setelah reload, vhost lain tetap diuji dari luar dan tetap normal.
 - Rollback: `rm /etc/nginx/sites-enabled/siramin.hellobolo.id /etc/nginx/sites-available/siramin.hellobolo.id`, lalu `nginx -t && systemctl reload nginx`.
 
 ### 3. Sertifikat Let's Encrypt
-- Diterbitkan dengan `certbot certonly --webroot -w /var/www/siramin-acme -d siramin.hellobolo.id` (sebelumnya dry-run lolos).
+- Diterbitkan dengan `certbot certonly --webroot -w /var/www/bolo/projects/siramin-acme -d siramin.hellobolo.id` (sebelumnya dry-run lolos).
 - Lokasi: `/etc/letsencrypt/live/siramin.hellobolo.id/`. Perpanjangan otomatis oleh timer certbot yang sudah ada.
 - Hook pembaruan: `/etc/letsencrypt/renewal-hooks/deploy/siramin-mqtt.sh`. Hook ini hanya bekerja untuk lineage siramin, menyalin sertifikat ke folder broker, dan me-restart `siramin-mqtt`. Uji dry-run lolos.
 - Rollback: hapus hook dan vhost; sertifikat tidak perlu dihapus.
