@@ -20,6 +20,14 @@ try {
   pgUp = false;
 }
 
+// A fake clock on today's local day (UTC+7). audit_log.ts uses the database's real now(), so the fake
+// clock must share its local day or "restored from the audit log" cannot hold on any other date.
+const localToday = (h: number, m: number, sec: number) => {
+  const dayMs = 86_400_000;
+  const localMidnightUtc = Math.floor((Date.now() + 420 * 60_000) / dayMs) * dayMs - 420 * 60_000;
+  return localMidnightUtc + ((h * 60 + m) * 60 + sec) * 1000;
+};
+
 describe.skipIf(!pgUp)('automatic irrigation: the server decides, through the same guarded path as operators', () => {
   let pool: pg.Pool;
   const sent: Array<{ topic: string; payload: string }> = [];
@@ -132,8 +140,7 @@ describe.skipIf(!pgUp)('automatic irrigation: the server decides, through the sa
   });
 
   it('schedules run once per local day; an "only when dry" schedule is skipped when the soil is wet', async () => {
-    // a fixed local clock: 10:00 on 2026-12-09 = 03:00 UTC
-    const fixed = Date.UTC(2026, 11, 9, 3, 0, 30);
+    const fixed = localToday(10, 0, 30);
     const { auto } = rig(() => fixed);
     await auto.init();
     await pool.query("INSERT INTO schedule (zone_id, at_local, duration_s, only_if_dry) VALUES (5, '10:00', 120, false), (5, '10:00', 60, true)");
@@ -147,7 +154,7 @@ describe.skipIf(!pgUp)('automatic irrigation: the server decides, through the sa
   });
 
   it('after a restart the schedule is not run again today (restored from the audit log)', async () => {
-    const fixed = Date.UTC(2026, 11, 9, 3, 5, 0);
+    const fixed = localToday(10, 5, 0);
     const { auto } = rig(() => fixed);
     await auto.init();
     expect(await auto.tickSchedules()).toEqual([]);
